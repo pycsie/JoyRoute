@@ -1,0 +1,16 @@
+diff --git a/Sources/Constants.swift b/Sources/Constants.swift
+index 53d3070..ceecfe5 100644
+--- a/Sources/Constants.swift
++++ b/Sources/Constants.swift
+@@ -126,8 +126,9 @@ public enum Constants {
+     }
+ 
+     public enum Anisette {
+-        public static let defaultClientInfo     = AnisetteConstants.defaultClientInfo
+-        public static let defaultUserAgent      = AnisetteConstants.defaultUserAgent
++        // AnisetteKit's own default says "macOS;" where Apple expects "Mac OS X;", and gets a 503.
++        public static let defaultClientInfo     = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
++        public static let defaultUserAgent      = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+ 
+         public enum URLs {
+             public static let grandSlamLookup   = AnisetteConstants.URLs.grandSlamLookup

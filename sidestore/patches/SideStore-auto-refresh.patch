@@ -1,0 +1,344 @@
+diff --git a/AltStore/SceneDelegate.swift b/AltStore/SceneDelegate.swift
+index b3b01cfd..536191e5 100644
+--- a/AltStore/SceneDelegate.swift
++++ b/AltStore/SceneDelegate.swift
+@@ -47,6 +47,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate
+     func sceneDidBecomeActive(_ scene: UIScene)
+     {
+         debugLog("[SceneDelegate] sceneDidBecomeActive() invoked")
++        AutoRefreshManager.shared.appDidBecomeActive()
+         defer {
+             // dump sidebackup logs if any
+             Task.detached { await AppDelegate.dumpSideBackupLogsIfNeeded() }
+diff --git a/SideStore/AutoRefresh/AutoRefreshManager.swift b/SideStore/AutoRefresh/AutoRefreshManager.swift
+new file mode 100644
+index 00000000..9dc1e54a
+--- /dev/null
++++ b/SideStore/AutoRefresh/AutoRefreshManager.swift
+@@ -0,0 +1,230 @@
++//
++//  AutoRefreshManager.swift
++//
++//  Refreshes the sideloaded apps when the app is opened, at most once a day.
++//  It only runs the same refresh as the "Refresh All Apps" shortcut: it never signs in,
++//  never resets the anisette identity and never touches certificates.
++//
++
++@preconcurrency import UIKit
++import CryptoKit
++import Minimuxer
++
++@MainActor
++final class AutoRefreshManager {
++    static let shared = AutoRefreshManager()
++
++    private enum Outcome: Sendable {
++        case success
++        case failure(AutoRefreshPolicy.Failure, message: String)
++    }
++
++    private struct Dates: Sendable {
++        var oldestRefresh: Date?
++        var newestRefresh: Date?
++        var earliestExpiration: Date?
++    }
++
++    private enum Key {
++        static let lastSuccess = "AutoRefresh.lastSuccess"
++        static let lastFailure = "AutoRefresh.lastFailure"
++        static let signInRejected = "AutoRefresh.signInRejected"
++        static let rejectedSignIn = "AutoRefresh.rejectedSignIn"
++    }
++
++    private var isRunning = false
++
++    private init() {}
++
++    /// Safe to call every time the app becomes active.
++    func appDidBecomeActive() {
++        // The existing "Background Refresh" switch in Settings turns this off too.
++        guard UserDefaults.standard.isBackgroundRefreshEnabled, !self.isRunning else { return }
++        self.isRunning = true
++        Task {
++            await self.run()
++            self.isRunning = false
++        }
++    }
++
++    private func run() async {
++        guard await self.waitForLaunch() else { return }
++
++        let signIn = Self.signInFingerprint()
++        let dates = await Self.fetchDates()
++        let decision = AutoRefreshPolicy.decide(
++            now: Date(),
++            oldestRefresh: dates.oldestRefresh,
++            newestRefresh: dates.newestRefresh,
++            signIn: signIn,
++            state: self.state
++        )
++        debugLog("[AutoRefresh] decision: \(decision)")
++
++        switch decision {
++        case .notDue, .waitAfterFailure:
++            return
++        case .needsSignIn:
++            self.show("需要重新登入 Apple ID", detail: "自動續簽已暫停。請到 Settings 登入。" + Self.expiry(dates))
++            return
++        case .refresh:
++            break
++        }
++
++        guard await self.waitForDevice() else {
++            debugLog("[AutoRefresh] The device can't be reached; not refreshing.")
++            self.show("這次沒有自動續簽", detail: "請確認 WireGuard 已連線，再重新開啟 App。" + Self.expiry(dates))
++            return
++        }
++
++        // The shortcut or a tap on "Refresh All" may have started in the meantime.
++        guard !AppManager.shared.isActivelyManagingAnyApp else { return }
++
++        switch await Self.refreshAllApps() {
++        case .success:
++            debugLog("[AutoRefresh] Finished.")
++            self.state = AutoRefreshPolicy.state(self.state, afterSuccessAt: Date())
++            self.show("已自動續簽", detail: Self.expiry(await Self.fetchDates()))
++        case .failure(let failure, let message):
++            debugLog("[AutoRefresh] Failed (\(failure)): \(message)")
++            self.state = AutoRefreshPolicy.state(self.state, after: failure, at: Date(), signIn: signIn)
++            let title = failure == .signIn ? "需要重新登入 Apple ID" : "自動續簽失敗"
++            self.show(title, detail: message + Self.expiry(dates))
++        }
++    }
++
++    // MARK: - Waiting
++
++    /// The database starts after the first screen appears.
++    private func waitForLaunch() async -> Bool {
++        for _ in 0..<60 {
++            if DatabaseManager.shared.isStarted {
++                return UserDefaults.standard.hasCompletedOnboarding
++            }
++            try? await Task.sleep(nanoseconds: 500_000_000)
++        }
++        return false
++    }
++
++    /// Gives the tunnel and the device connection some time to come up after launch.
++    private func waitForDevice() async -> Bool {
++        for attempt in 0..<8 {
++            if AppBootManager.shared.needsPairingPrompt { return false }
++            if attempt == 0, UserDefaults.standard.enableEMPforWireguard {
++                // The tunnel's server can stop while the app is suspended.
++                try? await startEMProxy()
++            }
++            if case .success(true) = await isMinimuxerReady() { return true }
++            guard UIApplication.shared.applicationState != .background else { return false }
++            try? await Task.sleep(nanoseconds: 2_000_000_000)
++        }
++        return false
++    }
++
++    // MARK: - Refreshing
++
++    private nonisolated static func fetchDates() async -> Dates {
++        let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
++        return await context.perform {
++            let apps = InstalledApp.fetchAppsForRefreshingAll(in: context)
++            return Dates(
++                oldestRefresh: apps.map { $0.refreshedDate }.min(),
++                newestRefresh: apps.map { $0.refreshedDate }.max(),
++                earliestExpiration: apps.map { $0.expirationDate }.min()
++            )
++        }
++    }
++
++    /// Not on the main actor: the completion handler is called from a background task.
++    private nonisolated static func refreshAllApps() async -> Outcome {
++        let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
++        let installedApps = await context.perform { InstalledApp.fetchAppsForRefreshingAll(in: context) }
++
++        return await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
++            do {
++                _ = try AppManager.shared.backgroundRefresh(installedApps) { result in
++                    switch result {
++                    case .failure(let error):
++                        continuation.resume(returning: outcome(for: error))
++                    case .success(let results):
++                        let errors = results.values.compactMap { result -> Error? in
++                            if case .failure(let error) = result { return error }
++                            return nil
++                        }
++                        let outcomes = errors.map { outcome(for: $0) }
++                        let signIn = outcomes.first { if case .failure(.signIn, _) = $0 { return true } else { return false } }
++                        continuation.resume(returning: signIn ?? outcomes.first ?? .success)
++                    }
++                }
++            } catch {
++                continuation.resume(returning: outcome(for: error))
++            }
++        }
++    }
++
++    private nonisolated static func outcome(for error: Error) -> Outcome {
++        let message = error.localizedDescription
++        if error is CancellationError { return .failure(.local, message: message) }
++
++        if let error = error as? OperationError {
++            switch error {
++            case .notAuthenticated:
++                return .failure(.signIn, message: message)
++            case .noConnection, .noDevice, .noVPN, .invalidVPN, .notReachable,
++                 .minimuxerNotStarted, .pairingNotComplete, .invalidPairingFile:
++                return .failure(.local, message: message)
++            default:
++                break
++            }
++        }
++
++        let nsError = error as NSError
++        let descriptions = [message] + nsError.underlyingErrors.map { $0.localizedDescription }
++        let isSignIn = descriptions.contains { AutoRefreshPolicy.isSignInFailure(description: $0) }
++        return .failure(isSignIn ? .signIn : .other, message: message)
++    }
++
++    // MARK: - State
++
++    private var state: AutoRefreshPolicy.State {
++        get {
++            let defaults = UserDefaults.standard
++            return AutoRefreshPolicy.State(
++                lastSuccess: defaults.object(forKey: Key.lastSuccess) as? Date,
++                lastFailure: defaults.object(forKey: Key.lastFailure) as? Date,
++                signInRejected: defaults.object(forKey: Key.signInRejected) as? Date,
++                rejectedSignIn: defaults.string(forKey: Key.rejectedSignIn)
++            )
++        }
++        set {
++            let defaults = UserDefaults.standard
++            defaults.set(newValue.lastSuccess, forKey: Key.lastSuccess)
++            defaults.set(newValue.lastFailure, forKey: Key.lastFailure)
++            defaults.set(newValue.signInRejected, forKey: Key.signInRejected)
++            defaults.set(newValue.rejectedSignIn, forKey: Key.rejectedSignIn)
++        }
++    }
++
++    /// Tells one sign-in from the next without keeping the token itself.
++    private static func signInFingerprint() -> String? {
++        guard let token = Keychain.shared.appleIDXcodeToken else { return nil }
++        return SHA256.hash(data: Data(token.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
++    }
++
++    // MARK: - Messages
++
++    private static func expiry(_ dates: Dates) -> String {
++        guard let date = dates.earliestExpiration else { return "" }
++        let formatter = DateFormatter()
++        formatter.locale = Locale(identifier: "zh_Hant_TW")
++        formatter.setLocalizedDateFormatFromTemplate("MdHHmm")
++        return "\n最早到期：" + formatter.string(from: date)
++    }
++
++    private func show(_ text: String, detail: String) {
++        guard UIApplication.shared.applicationState == .active,
++              let viewController = UIApplication.shared.topViewController() else { return }
++        let detail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
++        ToastView(text: text, detailText: detail.isEmpty ? nil : detail).show(in: viewController)
++    }
++}
+diff --git a/SideStore/AutoRefresh/AutoRefreshPolicy.swift b/SideStore/AutoRefresh/AutoRefreshPolicy.swift
+new file mode 100644
+index 00000000..5d37cf3b
+--- /dev/null
++++ b/SideStore/AutoRefresh/AutoRefreshPolicy.swift
+@@ -0,0 +1,90 @@
++//
++//  AutoRefreshPolicy.swift
++//
++//  Decides whether opening the app should refresh the sideloaded apps.
++//  Foundation only, so the rules can be tested without the app.
++//
++
++import Foundation
++
++struct AutoRefreshPolicy {
++    /// What is remembered between launches.
++    struct State: Equatable {
++        /// Last time every app was refreshed by us.
++        var lastSuccess: Date?
++        /// Last time Apple was asked and the refresh failed.
++        var lastFailure: Date?
++        /// When Apple said the sign-in is no longer good, and which sign-in that was.
++        var signInRejected: Date?
++        var rejectedSignIn: String?
++    }
++
++    enum Decision: Equatable {
++        case refresh
++        case notDue
++        case waitAfterFailure
++        case needsSignIn
++    }
++
++    enum Failure: Equatable {
++        /// Never reached Apple (tunnel off, pairing...). Free to try at the next opening.
++        case local
++        case signIn
++        case other
++    }
++
++    static let interval: TimeInterval = 24 * 60 * 60
++    static let failureDelay: TimeInterval = 60 * 60
++
++    /// - Parameters:
++    ///   - oldestRefresh: refresh date of the app that was refreshed longest ago; nil if there are none.
++    ///   - newestRefresh: refresh date of the app that was refreshed last.
++    ///   - signIn: a fingerprint of the stored sign-in; nil when signed out.
++    static func decide(now: Date, oldestRefresh: Date?, newestRefresh: Date?, signIn: String?, state: State) -> Decision {
++        guard let oldestRefresh else { return .notDue }
++        guard isOlder(oldestRefresh, than: interval, now: now) else { return .notDue }
++        if let last = state.lastSuccess, !isOlder(last, than: interval, now: now) { return .notDue }
++
++        guard let signIn else { return .needsSignIn }
++        if let rejected = state.signInRejected, state.rejectedSignIn == signIn {
++            // A refresh that worked afterwards (by hand, or the shortcut) proves the sign-in is good.
++            let workedSince = newestRefresh.map { $0 > rejected } ?? false
++            if !workedSince { return .needsSignIn }
++        }
++        if let last = state.lastFailure, !isOlder(last, than: failureDelay, now: now) { return .waitAfterFailure }
++        return .refresh
++    }
++
++    /// A date in the future (the clock was changed) counts as old, so it can't block refreshing.
++    private static func isOlder(_ date: Date, than age: TimeInterval, now: Date) -> Bool {
++        let elapsed = now.timeIntervalSince(date)
++        return elapsed >= age || elapsed < -300
++    }
++
++    static func state(_ state: State, afterSuccessAt now: Date) -> State {
++        State(lastSuccess: now)
++    }
++
++    static func state(_ state: State, after failure: Failure, at now: Date, signIn: String?) -> State {
++        var state = state
++        switch failure {
++        case .local:
++            break
++        case .signIn:
++            state.signInRejected = now
++            state.rejectedSignIn = signIn
++        case .other:
++            state.lastFailure = now
++        }
++        return state
++    }
++
++    /// Apple's developer service answers 1100 when the session is over.
++    static func isSignInFailure(description: String) -> Bool {
++        let text = description.lowercased()
++        return text.contains("(1100)")
++            || text.contains("session has expired")
++            || text.contains("session expired")
++            || text.contains("not signed in")
++    }
++}
