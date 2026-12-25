@@ -1,0 +1,45 @@
+name: JoyRoute
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.4"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  JoyRoute:
+    type: application
+    platform: iOS
+    scheme:
+      testTargets: []
+    sources:
+      - path: App
+        excludes: [Info.plist]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: JoyRoute
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: zh-Hant
+        UILaunchScreen: {}
+        UIBackgroundModes: [location]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocationWhenInUseUsageDescription: 模擬期間使用定位，讓 App 在背景時也能保持連線。
+        NSLocalNetworkUsageDescription: 透過 LocalDevVPN 連線到這支 iPhone 的開發者服務。
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.joyroute
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: App/Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/core/include
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/core/target/aarch64-apple-ios/release
+        OTHER_LDFLAGS: -ljoyroute_core -framework Security -framework CoreFoundation

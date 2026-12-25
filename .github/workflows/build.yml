@@ -1,0 +1,49 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "17.4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+      - name: Test core
+        working-directory: core
+        run: env -u IPHONEOS_DEPLOYMENT_TARGET cargo test --locked
+      - name: Build core for iPhone
+        working-directory: core
+        run: cargo build --release --locked --target aarch64-apple-ios
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build app without signing
+        run: |
+          set -o pipefail
+          xcodebuild -project JoyRoute.xcodeproj -scheme JoyRoute -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee build.log
+      - name: Show errors
+        if: failure()
+        run: |
+          grep -E "error:" build.log | sort -u | head -50 || true
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/JoyRoute.app Payload/
+          zip -qry JoyRoute.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JoyRoute-ipa
+          path: JoyRoute.ipa

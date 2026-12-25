@@ -1,0 +1,10 @@
+core/target/
+build/
+build.log
+Payload/
+*.ipa
+*.xcodeproj
+App/Info.plist
+*.mobiledevicepairing
+*pairing*.plist
+.DS_Store
