@@ -10,7 +10,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: xcode-27
+    # Whichever Mac GitHub hands out first will do.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, xcode-27]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
@@ -44,7 +49,7 @@ jobs:
       - name: Select Xcode
         run: |
           ls -d /Applications/Xcode*.app
-          for v in 27.2 27.2.0 27.3 27.1; do
+          for v in 27.2 27.2.0 27.3 27.1 26.6 26.6.0; do
             if [ -d "/Applications/Xcode_$v.app" ]; then sudo xcode-select -s "/Applications/Xcode_$v.app"; break; fi
           done
           xcodebuild -version
@@ -71,7 +76,7 @@ jobs:
           shasum -a 256 SideStore.ipa | tee SideStore.ipa.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: SideStore-login
+          name: SideStore-login-${{ matrix.runner }}
           path: |
             src/SideStore.ipa
             src/SideStore.ipa.sha256
@@ -79,6 +84,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: build-log
+          name: build-log-${{ matrix.runner }}
           path: src/build/logs/build.log
           if-no-files-found: ignore

@@ -14,7 +14,7 @@
 
 ## 建置
 
-推送到 `sidestore-login` 分支時，`.github/workflows/sidestore.yml` 會用官方的建置步驟產生未簽署的 IPA，檔名是 `SideStore-login`。
+推送到 `sidestore-login` 分支時，`.github/workflows/sidestore.yml` 會用官方的建置步驟產生未簽署的 IPA，檔名是 `SideStore-login-<Mac 機型>`，兩種機型的內容用同一份原始碼。
 
 ## 授權
 
