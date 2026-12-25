@@ -1,0 +1,562 @@
+diff --git a/AltStore/TabBarController.swift b/AltStore/TabBarController.swift
+index e01c42a9..32a8f1e0 100644
+--- a/AltStore/TabBarController.swift
++++ b/AltStore/TabBarController.swift
+@@ -105,6 +105,8 @@ final class TabBarController: UITabBarController
+         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
+         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
+         
++        self.installFeaturesTab()
++        
+         self.configureSidebarIfNeeded()
+     }
+     
+diff --git a/SideStore/AppBootManager.swift b/SideStore/AppBootManager.swift
+index 67991bce..a40b5e4f 100644
+--- a/SideStore/AppBootManager.swift
++++ b/SideStore/AppBootManager.swift
+@@ -27,6 +27,13 @@ public final class AppBootManager {
+         set { lock.withLock { cachedNeedsSideJITPrompt = newValue } }
+     }
+     
++    /// True until the tunnel and the pairing file have been set up after launch.
++    private var cachedIsConnecting = true
++    public var isConnecting: Bool {
++        get { lock.withLock { cachedIsConnecting } }
++        set { lock.withLock { cachedIsConnecting = newValue } }
++    }
++    
+     private init() {}
+     
+ 
+@@ -128,7 +135,10 @@ public final class AppBootManager {
+         
+         async let minimuxerCheck: Void = {
+             debugLog("[AppBootManager] performBootSequence(): Minimuxer check starting")
+-            defer { debugLog("[AppBootManager] performBootSequence(): Minimuxer check completed") }
++            defer {
++                self.isConnecting = false
++                debugLog("[AppBootManager] performBootSequence(): Minimuxer check completed")
++            }
+             
+             debugLog("[AppBootManager] Migrating pairing files if needed...")
+             PairingFileManager.shared.migratePairingFilesIfNeeded()
+diff --git a/SideStore/AutoRefresh/AutoRefreshManager.swift b/SideStore/AutoRefresh/AutoRefreshManager.swift
+index 9dc1e54a..e9444f16 100644
+--- a/SideStore/AutoRefresh/AutoRefreshManager.swift
++++ b/SideStore/AutoRefresh/AutoRefreshManager.swift
+@@ -108,6 +108,9 @@ final class AutoRefreshManager {
+ 
+     /// Gives the tunnel and the device connection some time to come up after launch.
+     private func waitForDevice() async -> Bool {
++        for _ in 0..<40 where AppBootManager.shared.isConnecting {
++            try? await Task.sleep(nanoseconds: 500_000_000)
++        }
+         for attempt in 0..<8 {
+             if AppBootManager.shared.needsPairingPrompt { return false }
+             if attempt == 0, UserDefaults.standard.enableEMPforWireguard {
+diff --git a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+index 9dfb2c5d..40a4762f 100644
+--- a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
++++ b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+@@ -10,6 +10,7 @@ import Network
+ import Minimuxer
+ import MinimuxerCommon
+ import Combine
++import UIKit
+ 
+ public var selectedGatewayBackendCache: GatewayBackend = .idevice
+ public var remotePairingPortCache: UInt16 = AppConstants.Minimuxer.remotePairingPort
+@@ -204,6 +205,25 @@ public func isMinimuxerReady() async -> Result<Bool, MinimuxerError> {
+     return await minimuxer.core.isReady(withNetworkCheck: !isEnabled)
+ }
+ 
++/// The pairing file is only loaded once the tunnel answered, or after ten seconds. Until then the
++/// device looks unpaired, so wait instead of reporting a missing pairing file.
++private func waitForLaunchConnection() async {
++    let deadline = Date().addingTimeInterval(20)
++    var isAnnounced = false
++    while AppBootManager.shared.isConnecting, Date() < deadline, !Task.isCancelled {
++        if case .success = await isMinimuxerReady() { return }
++        if !isAnnounced {
++            isAnnounced = true
++            await MainActor.run {
++                guard UIApplication.shared.applicationState == .active,
++                      let viewController = UIApplication.shared.topViewController() else { return }
++                ToastView(text: "連線準備中", detailText: nil).show(in: viewController)
++            }
++        }
++        try? await Task.sleep(nanoseconds: 500_000_000)
++    }
++}
++
+ public func ensureMinimuxerReady() async throws {
+     if CellularRefreshManager.shared.isEnabled && UserDefaults.standard.enableEMPforWireguard {
+         throw OperationError.invalidVPN(
+@@ -211,6 +231,7 @@ public func ensureMinimuxerReady() async throws {
+         )
+     }
+     if !CellularRefreshManager.shared.isEnabled {
++        await waitForLaunchConnection()
+         try await withRemotePairingRetry {
+             if case .failure(let error) = await isMinimuxerReady() {
+                 throw error.asOperationError
+diff --git a/SideStore/Features/Feature.swift b/SideStore/Features/Feature.swift
+new file mode 100644
+index 00000000..0aef07f9
+--- /dev/null
++++ b/SideStore/Features/Feature.swift
+@@ -0,0 +1,87 @@
++//
++//  Feature.swift
++//
++//  The list of personal features. `makeView` only runs when a feature is opened.
++//
++
++import SwiftUI
++
++enum Feature: String, CaseIterable, Identifiable {
++    case joyroute
++    case stocks
++    case house
++    case artale
++    case jobs
++
++    var id: String { self.rawValue }
++
++    var title: String {
++        switch self {
++        case .joyroute: return "模擬定位"
++        case .stocks:   return "台股"
++        case .house:    return "看房"
++        case .artale:   return "Artale"
++        case .jobs:     return "求職"
++        }
++    }
++
++    var subtitle: String {
++        switch self {
++        case .joyroute: return "定點、搖桿與路線"
++        case .stocks:   return "持股分帳與買賣價位"
++        case .house:    return "物件紀錄與比較"
++        case .artale:   return "角色進度與練功筆記"
++        case .jobs:     return "職缺與面試進度"
++        }
++    }
++
++    var icon: String {
++        switch self {
++        case .joyroute: return "location.fill"
++        case .stocks:   return "chart.line.uptrend.xyaxis"
++        case .house:    return "house.fill"
++        case .artale:   return "gamecontroller.fill"
++        case .jobs:     return "briefcase.fill"
++        }
++    }
++
++    var color: Color {
++        switch self {
++        case .joyroute: return .teal
++        case .stocks:   return .red
++        case .house:    return .orange
++        case .artale:   return .green
++        case .jobs:     return .blue
++        }
++    }
++
++    @MainActor
++    func makeView() -> AnyView {
++        switch self {
++        case .joyroute:
++            return AnyView(FeaturePlaceholderView(feature: self, note: "併入之前，請繼續使用獨立的 JoyRoute App。"))
++        case .stocks, .house, .artale, .jobs:
++            return AnyView(FeaturePlaceholderView(feature: self, note: nil))
++        }
++    }
++}
++
++struct FeaturePlaceholderView: View {
++    let feature: Feature
++    let note: String?
++
++    var body: some View {
++        VStack(spacing: 12) {
++            Image(systemName: self.feature.icon)
++                .font(.system(size: 44))
++                .foregroundColor(self.feature.color)
++                .accessibilityHidden(true)
++            Text("尚未完成").font(.title2.bold())
++            Text(self.note ?? "這裡之後會放：\(self.feature.subtitle)。")
++                .foregroundColor(.secondary)
++                .multilineTextAlignment(.center)
++        }
++        .padding(32)
++        .frame(maxWidth: .infinity, maxHeight: .infinity)
++    }
++}
+diff --git a/SideStore/Features/FeatureGuard.swift b/SideStore/Features/FeatureGuard.swift
+new file mode 100644
+index 00000000..dbf0f54d
+--- /dev/null
++++ b/SideStore/Features/FeatureGuard.swift
+@@ -0,0 +1,75 @@
++//
++//  FeatureGuard.swift
++//
++//  Remembers which features are switched off, and switches one off by itself when the app
++//  died while that feature was on screen. Foundation only, so it can be tested without the app.
++//
++
++import Foundation
++
++final class FeatureGuard {
++    enum Status: Equatable {
++        case enabled
++        case disabledByUser
++        case disabledAfterCrash
++    }
++
++    private enum Key {
++        static let onScreen = "Features.onScreen"
++        static let disabledByUser = "Features.disabledByUser"
++        static let disabledAfterCrash = "Features.disabledAfterCrash"
++    }
++
++    private let defaults: UserDefaults
++
++    init(defaults: UserDefaults = .standard) {
++        self.defaults = defaults
++    }
++
++    /// Call once per launch, before any feature opens. Returns the feature that was switched off, if any.
++    @discardableResult
++    func recoverFromLastLaunch() -> String? {
++        guard let id = self.defaults.string(forKey: Key.onScreen) else { return nil }
++        self.defaults.removeObject(forKey: Key.onScreen)
++        self.insert(id, into: Key.disabledAfterCrash)
++        return id
++    }
++
++    /// The feature is about to load, or is on screen again.
++    func enter(_ id: String) {
++        self.defaults.set(id, forKey: Key.onScreen)
++    }
++
++    /// The feature was closed, or the app is no longer active: ending the app now is not a crash.
++    func leave(_ id: String) {
++        guard self.defaults.string(forKey: Key.onScreen) == id else { return }
++        self.defaults.removeObject(forKey: Key.onScreen)
++    }
++
++    func status(of id: String) -> Status {
++        if self.ids(Key.disabledAfterCrash).contains(id) { return .disabledAfterCrash }
++        if self.ids(Key.disabledByUser).contains(id) { return .disabledByUser }
++        return .enabled
++    }
++
++    func setEnabled(_ isEnabled: Bool, for id: String) {
++        self.remove(id, from: Key.disabledAfterCrash)
++        if isEnabled {
++            self.remove(id, from: Key.disabledByUser)
++        } else {
++            self.insert(id, into: Key.disabledByUser)
++        }
++    }
++
++    private func ids(_ key: String) -> Set<String> {
++        Set(self.defaults.stringArray(forKey: key) ?? [])
++    }
++
++    private func insert(_ id: String, into key: String) {
++        self.defaults.set(self.ids(key).union([id]).sorted(), forKey: key)
++    }
++
++    private func remove(_ id: String, from key: String) {
++        self.defaults.set(self.ids(key).subtracting([id]).sorted(), forKey: key)
++    }
++}
+diff --git a/SideStore/Features/FeatureStore.swift b/SideStore/Features/FeatureStore.swift
+new file mode 100644
+index 00000000..a1462104
+--- /dev/null
++++ b/SideStore/Features/FeatureStore.swift
+@@ -0,0 +1,59 @@
++//
++//  FeatureStore.swift
++//
++//  One folder per feature. Damaged data in one folder can't reach another feature.
++//  Foundation only, so it can be tested without the app.
++//
++
++import Foundation
++
++struct FeatureStore {
++    enum StoreError: LocalizedError, Equatable {
++        /// The file could not be read as expected. It was moved aside, not deleted.
++        case damaged(savedAs: String)
++
++        var errorDescription: String? {
++            switch self {
++            case .damaged(let name): return "資料無法讀取，原檔已保留為「\(name)」。"
++            }
++        }
++    }
++
++    let directory: URL
++
++    init(id: String, root: URL = FeatureStore.defaultRoot) {
++        self.directory = root.appendingPathComponent(id, isDirectory: true)
++    }
++
++    static var defaultRoot: URL {
++        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
++            .appendingPathComponent("Features", isDirectory: true)
++    }
++
++    /// Returns nil when nothing was saved yet.
++    func load<Value: Decodable>(_ type: Value.Type, from name: String) throws -> Value? {
++        let url = self.url(name)
++        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
++        // A read error (for example a locked phone) says nothing about the contents, so the file stays.
++        let data = try Data(contentsOf: url)
++        do {
++            return try JSONDecoder().decode(type, from: data)
++        } catch {
++            let savedAs = "\(name).damaged-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(4)).json"
++            try FileManager.default.moveItem(at: url, to: self.directory.appendingPathComponent(savedAs))
++            throw StoreError.damaged(savedAs: savedAs)
++        }
++    }
++
++    func save<Value: Encodable>(_ value: Value, to name: String) throws {
++        let encoder = JSONEncoder()
++        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
++        let data = try encoder.encode(value)
++        try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
++        try data.write(to: self.url(name), options: .atomic)
++    }
++
++    private func url(_ name: String) -> URL {
++        self.directory.appendingPathComponent(name + ".json")
++    }
++}
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+new file mode 100644
+index 00000000..305604b2
+--- /dev/null
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -0,0 +1,214 @@
++//
++//  FeaturesViewController.swift
++//
++//  The "功能" tab: a list of the personal features.
++//
++
++@preconcurrency import UIKit
++import SwiftUI
++
++@MainActor
++final class FeatureListModel: ObservableObject {
++    @Published private(set) var statuses: [Feature: FeatureGuard.Status] = [:]
++    let featureGuard: FeatureGuard
++
++    init(featureGuard: FeatureGuard) {
++        self.featureGuard = featureGuard
++        self.reload()
++    }
++
++    func status(of feature: Feature) -> FeatureGuard.Status {
++        self.statuses[feature] ?? .enabled
++    }
++
++    func setEnabled(_ isEnabled: Bool, for feature: Feature) {
++        self.featureGuard.setEnabled(isEnabled, for: feature.id)
++        self.reload()
++    }
++
++    private func reload() {
++        self.statuses = Dictionary(uniqueKeysWithValues: Feature.allCases.map { ($0, self.featureGuard.status(of: $0.id)) })
++    }
++}
++
++struct FeatureListView: View {
++    @ObservedObject var model: FeatureListModel
++    let open: (Feature) -> Void
++    let openNews: () -> Void
++
++    var body: some View {
++        List {
++            Section {
++                ForEach(Feature.allCases) { feature in
++                    self.row(feature)
++                }
++            }
++            Section {
++                ForEach(Feature.allCases) { feature in
++                    Toggle(feature.title, isOn: Binding(
++                        get: { self.model.status(of: feature) == .enabled },
++                        set: { self.model.setEnabled($0, for: feature) }
++                    ))
++                }
++            } header: {
++                Text("啟用的功能")
++            } footer: {
++                Text("停用不會刪除資料。功能造成 App 閃退時會自動停用，可在這裡重新開啟。")
++            }
++            Section {
++                Button("SideStore News", action: self.openNews)
++            }
++        }
++        .listStyle(.insetGrouped)
++    }
++
++    private func row(_ feature: Feature) -> some View {
++        let status = self.model.status(of: feature)
++        return Button {
++            self.open(feature)
++        } label: {
++            HStack(spacing: 14) {
++                Image(systemName: feature.icon)
++                    .foregroundColor(.white)
++                    .frame(width: 36, height: 36)
++                    .background(status == .enabled ? feature.color : Color.gray)
++                    .cornerRadius(8)
++                    .accessibilityHidden(true)
++                VStack(alignment: .leading, spacing: 2) {
++                    Text(feature.title).font(.headline).foregroundColor(.primary)
++                    Text(self.detail(feature, status: status))
++                        .font(.subheadline)
++                        .foregroundColor(status == .disabledAfterCrash ? .orange : .secondary)
++                }
++                Spacer()
++                if status == .enabled {
++                    Image(systemName: "chevron.right")
++                        .font(.footnote.weight(.semibold))
++                        .foregroundColor(.secondary)
++                        .accessibilityHidden(true)
++                }
++            }
++            .padding(.vertical, 4)
++        }
++        .disabled(status != .enabled)
++    }
++
++    private func detail(_ feature: Feature, status: FeatureGuard.Status) -> String {
++        switch status {
++        case .enabled:            return feature.subtitle
++        case .disabledByUser:     return "已停用"
++        case .disabledAfterCrash: return "上次閃退，已自動停用"
++        }
++    }
++}
++
++final class FeaturesViewController: UIHostingController<FeatureListView> {
++    private let model: FeatureListModel
++
++    init(newsNavigationController: UINavigationController) {
++        let featureGuard = FeatureGuard()
++        if let id = featureGuard.recoverFromLastLaunch() {
++            debugLog("[Features] The app ended while '\(id)' was on screen; it is now switched off.")
++        }
++        let model = FeatureListModel(featureGuard: featureGuard)
++        self.model = model
++        super.init(rootView: FeatureListView(model: model, open: { _ in }, openNews: {}))
++
++        self.title = "功能"
++        self.rootView = FeatureListView(
++            model: model,
++            open: { [weak self] feature in self?.open(feature) },
++            openNews: { [weak self] in self?.present(newsNavigationController, animated: true) }
++        )
++        newsNavigationController.viewControllers.first?.navigationItem.leftBarButtonItem = UIBarButtonItem(
++            systemItem: .done,
++            primaryAction: UIAction { [weak newsNavigationController] _ in newsNavigationController?.dismiss(animated: true) }
++        )
++    }
++
++    @MainActor required dynamic init?(coder aDecoder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    private func open(_ feature: Feature) {
++        guard self.model.status(of: feature) == .enabled else { return }
++        let viewController = FeatureContainerViewController(feature: feature, featureGuard: self.model.featureGuard)
++        self.navigationController?.pushViewController(viewController, animated: true)
++    }
++}
++
++/// Holds one open feature, and tells the guard while it is on screen.
++final class FeatureContainerViewController: UIViewController {
++    private let feature: Feature
++    private let featureGuard: FeatureGuard
++    private var isOnScreen = false
++
++    init(feature: Feature, featureGuard: FeatureGuard) {
++        self.feature = feature
++        self.featureGuard = featureGuard
++        super.init(nibName: nil, bundle: nil)
++        self.title = feature.title
++        self.navigationItem.largeTitleDisplayMode = .never
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        self.view.backgroundColor = .systemBackground
++
++        // Before the feature's own code runs, so a crash while loading counts too.
++        self.featureGuard.enter(self.feature.id)
++
++        let center = NotificationCenter.default
++        center.addObserver(self, selector: #selector(self.appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
++        center.addObserver(self, selector: #selector(self.appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
++
++        let child = UIHostingController(rootView: self.feature.makeView())
++        self.addChild(child)
++        child.view.frame = self.view.bounds
++        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        self.view.addSubview(child.view)
++        child.didMove(toParent: self)
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        self.isOnScreen = true
++        self.featureGuard.enter(self.feature.id)
++    }
++
++    override func viewDidDisappear(_ animated: Bool) {
++        super.viewDidDisappear(animated)
++        self.isOnScreen = false
++        self.featureGuard.leave(self.feature.id)
++    }
++
++    @objc private func appWillResignActive() {
++        self.featureGuard.leave(self.feature.id)
++    }
++
++    @objc private func appDidBecomeActive() {
++        guard self.isOnScreen else { return }
++        self.featureGuard.enter(self.feature.id)
++    }
++}
++
++extension TabBarController {
++    /// The iPhone tab bar has room for five tabs, so "功能" takes the place of News, which moves into its list.
++    /// The other tabs keep their positions, which the deep links rely on.
++    func installFeaturesTab() {
++        guard var viewControllers = self.viewControllers,
++              let newsNavigationController = viewControllers.first as? UINavigationController else { return }
++
++        let navigationController = UINavigationController(
++            rootViewController: FeaturesViewController(newsNavigationController: newsNavigationController)
++        )
++        navigationController.navigationBar.prefersLargeTitles = true
++        navigationController.tabBarItem = UITabBarItem(title: "功能", image: UIImage(systemName: "square.grid.2x2.fill"), tag: 0)
++        viewControllers[0] = navigationController
++        self.setViewControllers(viewControllers, animated: false)
++    }
++}

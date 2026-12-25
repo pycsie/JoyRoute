@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上四處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上五處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -11,12 +11,13 @@
 2. `patches/SideStore.patch`：Apple 以 -29004 拒絕 anisette 身分時，自動換一個新身分再試，最多 20 個。已經要求過驗證碼的身分不會被丟掉。
 3. `patches/SideStore-auto-refresh.patch`：開啟 App 時自動續簽。距離上次續簽滿 24 小時才執行；登入失效時暫停並提示，不會自動登入、重置 anisette 或更動憑證。設定裡的 Background Refresh 關掉後就不會執行。
 4. `patches/SideSign-client-info.patch`：Client Info 與 User Agent 預設值改成 Apple 接受的格式，原本的 `macOS;` 會得到 503。
+5. `patches/SideStore-features.patch`：第一個分頁改成「功能」，News 移到該頁最下面。各功能點進去才載入、分開存檔、可個別停用；功能開著時 App 閃退，下次開啟會自動停用它。另外，剛開啟 App 還在接通隧道時會先等待並顯示「連線準備中」，不再回報找不到配對檔。
 
 登入修正的做法參考 [SideInstaller](https://github.com/FrizzleM/SideInstaller) 2.7.1 的公開說明，程式碼是另外寫的。
 
 ## 建置
 
-推送到 `all-in-one` 分支時，`.github/workflows/all-in-one.yml` 會先測試自動續簽的判斷規則，再用官方的建置步驟產生未簽署的 IPA，檔名是 `AllInOne-<Mac 機型>`，兩種機型的內容用同一份原始碼。
+推送到 `all-in-one` 分支時，`.github/workflows/all-in-one.yml` 會先測試自動續簽、功能停用和存檔的規則，再用官方的建置步驟產生未簽署的 IPA，檔名是 `AllInOne-<Mac 機型>`，兩種機型的內容用同一份原始碼。
 
 ## 授權
 

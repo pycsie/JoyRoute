@@ -21,7 +21,7 @@ jobs:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
       SIDESIGN_COMMIT: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
       MINIMUXER_COMMIT: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
-      VERSION: 0.7.0-login.2+452e5f9
+      VERSION: 0.7.0-login.3+452e5f9
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +45,7 @@ jobs:
         run: |
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-auto-refresh.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-features.patch"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign-client-info.patch"
           git diff --stat; git -C Dependencies/SideSign diff --stat
@@ -55,9 +56,10 @@ jobs:
             if [ -d "/Applications/Xcode_$v.app" ]; then sudo xcode-select -s "/Applications/Xcode_$v.app"; break; fi
           done
           xcodebuild -version
-      - name: Test the auto-refresh rules
+      - name: Test the rules
         run: |
-          swiftc -o policy-tests src/SideStore/AutoRefresh/AutoRefreshPolicy.swift ours/sidestore/tests/main.swift
+          swiftc -o policy-tests src/SideStore/AutoRefresh/AutoRefreshPolicy.swift \
+            src/SideStore/Features/FeatureGuard.swift src/SideStore/Features/FeatureStore.swift ours/sidestore/tests/main.swift
           ./policy-tests
       - run: brew install ldid xcbeautify
       - name: Build
@@ -79,6 +81,7 @@ jobs:
           grep -qF "X-Apple-Client-App-Name" strings.txt
           grep -qF "Apple refused this anisette identity" strings.txt
           grep -qF "[AutoRefresh] decision:" strings.txt
+          grep -qF "Features.disabledAfterCrash" strings.txt
           grep -qF "<MacBookPro18,3> <Mac OS X;26.6;25F84>" strings.txt
           ls "$app/PlugIns"
           shasum -a 256 SideStore.ipa | tee SideStore.ipa.sha256
