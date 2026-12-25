@@ -43,6 +43,8 @@ struct SettingsView: View {
                     Text("隧道只在手機內部運作，要連到自己的開發者服務才用得到。分享選單沒有 WireGuard 時，先「儲存到檔案」，再從 WireGuard 的「＋」匯入。")
                 }
 
+                RenewReminderSection()
+
                 Section {
                     Button("清除開發者映像快取") { Storage.deleteImage() }
                 } footer: {

@@ -21,8 +21,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: JoyRoute
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "3"
         CFBundleDevelopmentRegion: zh-Hant
         UILaunchScreen: {}
         UIBackgroundModes: [location]
