@@ -1,0 +1,65 @@
+diff --git a/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift b/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift
+index 1ff9135..e66f708 100644
+--- a/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift
++++ b/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift
+@@ -142,7 +142,50 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
+         }
+     }
+     
++    /// Apple's "possible environment mismatch": it turned down the anisette identity,
++    /// before it looked at the Apple ID or the password.
++    private static let identityRefusedCode = -29004
++
++    /// How many anisette identities one sign-in offers Apple before it gives up.
++    private static let maxIdentities = 20
++
++    /// Notes that a verification code was asked for. Apple has taken the identity by
++    /// then, so it must not be thrown away.
++    private final class IdentityAccepted: @unchecked Sendable {
++        private let lock = NSLock()
++        private var accepted = false
++
++        var value: Bool {
++            get { lock.lock(); defer { lock.unlock() }; return accepted }
++            set { lock.lock(); defer { lock.unlock() }; accepted = newValue }
++        }
++    }
++
+     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
++        let identityAccepted = IdentityAccepted()
++        var identities = 1
++
++        while true {
++            do {
++                return try await self.signInOnce(appleID: appleID, password: password, identityAccepted: identityAccepted)
++            } catch let ServerError.underlyingError(code, _)
++                where code == Self.identityRefusedCode
++                    && !identityAccepted.value
++                    && !UserDefaults.standard.useOnDeviceAnisette
++                    && identities < Self.maxIdentities
++            {
++                if self.isCancelled { throw OperationError.cancelled }
++                identities += 1
++                self.debugLog("[SignInOperation] Apple refused this anisette identity (\(code)); trying another (\(identities) of \(Self.maxIdentities))")
++
++                // A new identifier and no adi.pb: the next fetch provisions a new identity.
++                AnisetteConfigManager.shared.anisetteAdiBlob = nil
++                AnisetteConfigManager.shared.anisetteIdentifier = nil
++            }
++        }
++    }
++
++    private func signInOnce(appleID: String, password: String, identityAccepted: IdentityAccepted) async throws -> (ALTAccount, ALTAppleAPISession) {
+         self.appleIDEmailAddress = appleID
+         
+         let anisetteData = try await self.getAnisetteData()
+@@ -159,7 +202,8 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
+                 await handler.accountRepair(url: url, message: message)
+             },
+             verificationHandler: { request in
+-                try await handler.verificationCode(for: request)
++                identityAccepted.value = true
++                return try await handler.verificationCode(for: request)
+             }
+         )
+         
