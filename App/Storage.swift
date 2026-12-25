@@ -48,6 +48,9 @@ enum Storage {
         }
     }
 
+    static var loopbackKeys: Data? { read("loopback.json") }
+    static func saveLoopbackKeys(_ data: Data) throws { try write(data, "loopback.json") }
+
     static func loadRoutes() -> [SavedRoute] {
         guard let data = read("routes.json") else { return [] }
         return (try? JSONDecoder().decode([SavedRoute].self, from: data)) ?? []

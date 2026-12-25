@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
     @Published var status = jr_status()
     @Published var busy: String?
     @Published var alert: String?
+    @Published var vpnUp = false
     @Published var hasPairing = Storage.pairing != nil
 
     @Published var speedKmh: Double {
@@ -33,6 +34,7 @@ final class AppModel: ObservableObject {
     init() {
         let saved = UserDefaults.standard.double(forKey: "speed")
         speedKmh = saved > 0 ? saved : 5
+        do { try Loopback.start() } catch { alert = error.localizedDescription }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
@@ -45,12 +47,14 @@ final class AppModel: ObservableObject {
     var routeRunning: Bool { isActive && status.mode == 2 }
 
     private func poll() {
+        let up = jr_loopback_connected()
+        if up != vpnUp { vpnUp = up }
         guard busy == nil else { return }
         let previous = status.state
         status = jr_status()
         if status.state == 3 && previous != 3 {
             keepAlive.stop()
-            alert = "連線已中斷，定位可能已恢復成真實位置。請確認 LocalDevVPN 後重新開始。"
+            alert = "連線已中斷，定位可能已恢復成真實位置。請確認 WireGuard 後重新開始。"
         }
     }
 

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var importing = false
+    @State private var config: URL?
     @State private var confirmDelete = false
 
     var body: some View {
@@ -22,12 +23,24 @@ struct SettingsView: View {
 
                 Section("首次使用") {
                     Text("1. 開啟「設定 → 隱私權與安全性 → 開發者模式」。")
-                    Text("2. 安裝並連線 LocalDevVPN。")
-                    Text("3. 匯入配對檔。")
+                    Text("2. 匯入配對檔。")
+                    Text("3. 設定下方的 WireGuard 隧道並開啟。")
                     Text("4. 連上 Wi-Fi，回地圖選擇位置。")
-                    Button("在 App Store 取得 LocalDevVPN") {
-                        if let url = URL(string: "https://apps.apple.com/app/id6755608044") { openURL(url) }
+                }
+
+                Section {
+                    LabeledContent("隧道", value: model.vpnUp ? "已連線" : "未連線")
+                    Button("1. 在 App Store 取得 WireGuard") {
+                        if let url = URL(string: "https://apps.apple.com/app/id1441195209") { openURL(url) }
                     }
+                    if let config {
+                        ShareLink(item: config) { Text("2. 把設定檔分享到 WireGuard") }
+                    }
+                    Text("3. 在 WireGuard 開啟「JoyRoute」，再回到這裡。")
+                } header: {
+                    Text("WireGuard")
+                } footer: {
+                    Text("隧道只在手機內部運作，要連到自己的開發者服務才用得到。分享選單沒有 WireGuard 時，先「儲存到檔案」，再從 WireGuard 的「＋」匯入。")
                 }
 
                 Section {
@@ -37,8 +50,11 @@ struct SettingsView: View {
                 }
 
                 Section("注意") {
-                    Text("其他 App 可以偵測到模擬定位，並可能依其規定限制帳號。使用完請按「停止」，再關閉 LocalDevVPN。")
+                    Text("其他 App 可以偵測到模擬定位，並可能依其規定限制帳號。使用完請按「停止」，再關閉 WireGuard。")
                 }
+            }
+            .onAppear {
+                do { config = try Loopback.configFile() } catch { model.alert = error.localizedDescription }
             }
             .navigationTitle("設定")
             .toolbar { Button("完成") { dismiss() } }

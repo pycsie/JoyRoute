@@ -8,3 +8,4 @@ App/Info.plist
 *.mobiledevicepairing
 *pairing*.plist
 .DS_Store
+*.conf

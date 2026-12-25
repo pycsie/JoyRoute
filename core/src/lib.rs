@@ -3,6 +3,7 @@
 
 mod engine;
 mod link;
+mod loopback;
 
 use std::{
     ffi::{CStr, c_char},
@@ -373,6 +374,31 @@ pub unsafe extern "C" fn jr_gpx(p: *const u8, n: usize, out: *mut f64, cap: usiz
         }
     }
     pts.len()
+}
+
+/// 啟動手機內的 WireGuard 對端（可重複呼叫，只會啟動一次）。
+///
+/// # Safety
+/// 兩個指標都必須指向 32 個可讀位元組。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jr_loopback_start(server_private: *const u8, client_public: *const u8) -> i32 {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    guard(|| {
+        let key = |p| -> Result<[u8; 32], Fail> {
+            unsafe { bytes(p, 32) }?.try_into().map_err(|e| fail(E_ARG, "key", e))
+        };
+        let (secret, client) = (key(server_private)?, key(client_public)?);
+        STARTED.call_once(|| {
+            rt().spawn(loopback::serve(secret, client, loopback::PORT));
+        });
+        Ok(0)
+    })
+}
+
+/// WireGuard 隧道目前是否連著。
+#[unsafe(no_mangle)]
+pub extern "C" fn jr_loopback_connected() -> bool {
+    loopback::connected()
 }
 
 /// 複製最近一次錯誤訊息（一定以 NUL 結尾）。

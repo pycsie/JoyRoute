@@ -21,8 +21,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: JoyRoute
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "2"
         CFBundleDevelopmentRegion: zh-Hant
         UILaunchScreen: {}
         UIBackgroundModes: [location]
@@ -33,7 +33,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocationWhenInUseUsageDescription: 模擬期間使用定位，讓 App 在背景時也能保持連線。
-        NSLocalNetworkUsageDescription: 透過 LocalDevVPN 連線到這支 iPhone 的開發者服務。
+        NSLocalNetworkUsageDescription: 透過手機內的 WireGuard 隧道連線到這支 iPhone 的開發者服務。
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:

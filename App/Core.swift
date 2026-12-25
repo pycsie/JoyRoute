@@ -9,9 +9,9 @@ struct CoreError: LocalizedError {
         let text: String
         switch code {
         case -2: text = "無法辨識這個配對檔，請重新產生後再匯入。"
-        case -3: text = "連不到本機服務。請確認 LocalDevVPN 已連線，並先連上 Wi-Fi 再試。"
+        case -3: text = "連不到本機服務。請確認 WireGuard 的 JoyRoute 隧道已開啟，並連上 Wi-Fi 再試。"
         case -4: text = "iPhone 拒絕這個配對檔。它可能已失效，請用電腦重新產生一份。"
-        case -5: text = "開發者通道建立失敗。請重開 LocalDevVPN 後再試。"
+        case -5: text = "開發者通道建立失敗。請把 WireGuard 的 JoyRoute 隧道關掉再打開，然後重試。"
         case -6: text = "開發者映像無法使用。請確認網路正常、開發者模式已開啟。"
         case -7: text = "定位模擬服務沒有回應。請重試；仍失敗時重新開機。"
         default: text = "操作失敗。"
@@ -50,6 +50,13 @@ enum Core {
 
     static func checkPairing(_ data: Data) throws {
         let code = data.withUnsafeBytes { jr_check_pairing(pointer($0), data.count) }
+        if code < 0 { throw CoreError(code: code, detail: lastError()) }
+    }
+
+    static func startLoopback(serverPrivate: Data, clientPublic: Data) throws {
+        let code = serverPrivate.withUnsafeBytes { s in
+            clientPublic.withUnsafeBytes { c in jr_loopback_start(pointer(s), pointer(c)) }
+        }
         if code < 0 { throw CoreError(code: code, detail: lastError()) }
     }
 

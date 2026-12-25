@@ -60,7 +60,7 @@ pub struct Link {
 
 impl Link {
     pub async fn open(pairing: &Pairing, ip: IpAddr) -> Result<Self, Fail> {
-        timeout(Duration::from_secs(25), Self::open_inner(pairing, ip)).await.map_err(|e| fail(E_TUNNEL, "tunnel", e))?
+        timeout(Duration::from_secs(40), Self::open_inner(pairing, ip)).await.map_err(|e| fail(E_TUNNEL, "tunnel", e))?
     }
 
     async fn open_inner(pairing: &Pairing, ip: IpAddr) -> Result<Self, Fail> {
@@ -135,7 +135,8 @@ async fn handshake(a: &mut AdapterHandle, port: u16) -> Result<RsdHandshake, Fai
 }
 
 async fn dial(ip: IpAddr, port: u16) -> Result<TcpStream, Fail> {
-    match timeout(Duration::from_secs(5), TcpStream::connect(SocketAddr::new(ip, port))).await {
+    // WireGuard 每 5 秒才重試一次握手，所以等久一點。
+    match timeout(Duration::from_secs(12), TcpStream::connect(SocketAddr::new(ip, port))).await {
         Ok(Ok(s)) => Ok(s),
         Ok(Err(e)) => Err(fail(E_UNREACHABLE, "connect", e)),
         Err(e) => Err(fail(E_UNREACHABLE, "connect", e)),

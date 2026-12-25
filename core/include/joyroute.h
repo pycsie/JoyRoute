@@ -26,6 +26,8 @@ int32_t jr_route(const double *coords, size_t count, double speed, int32_t repea
 int32_t jr_pause(bool paused);
 int32_t jr_route_speed(double speed);
 JRStatus jr_status(void);
+int32_t jr_loopback_start(const uint8_t *server_private, const uint8_t *client_public);
+bool jr_loopback_connected(void);
 size_t jr_gpx(const uint8_t *data, size_t len, double *out, size_t cap);
 void jr_error(char *buf, size_t cap);
 
