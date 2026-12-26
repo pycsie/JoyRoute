@@ -1,0 +1,143 @@
+diff --git a/AltStore/TabBarController.swift b/AltStore/TabBarController.swift
+index 32a8f1e0..71119ba0 100644
+--- a/AltStore/TabBarController.swift
++++ b/AltStore/TabBarController.swift
+@@ -39,6 +39,8 @@ final class TabBarController: UITabBarController
+     private var _viewDidAppear = false
+     
+     private var sourcesViewController: SourcesViewController!
++    /// iPhone: every storyboard tab by identifier, shown in the tab bar or opened from the features list.
++    var phoneTabs = [String: UINavigationController]()
+     private var badgeObservations = [NSKeyValueObservation]()
+     private var sidebarTabsByIdentifier = [String: AnyObject]()
+     private var rootNavigationControllers = [UINavigationController]()
+@@ -105,7 +107,7 @@ final class TabBarController: UITabBarController
+         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
+         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
+         
+-        self.installFeaturesTab()
++        self.installFeaturesTab(identifiers: Tab.allCases.map { $0.identifier })
+         
+         self.configureSidebarIfNeeded()
+     }
+@@ -770,6 +772,19 @@ private extension TabBarController
+         }
+         #endif
+         
++        if let navigationController = self.phoneTabs[tab.identifier]
++        {
++            if let index = self.viewControllers?.firstIndex(of: navigationController)
++            {
++                self.selectedIndex = index
++            }
++            else if navigationController.presentingViewController == nil
++            {
++                self.present(navigationController, animated: true)
++            }
++            return
++        }
++        
+         self.selectedIndex = tab.rawValue
+     }
+     
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+index 11b07123..231e474a 100644
+--- a/SideStore/Features/FeaturesViewController.swift
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -36,7 +36,8 @@ struct FeatureListView: View {
+     @ObservedObject var model: FeatureListModel
+     @StateObject private var updater = AppUpdater()
+     let open: (PersonalFeature) -> Void
+-    let openNews: () -> Void
++    let pages: [String]
++    let openPage: (Int) -> Void
+ 
+     var body: some View {
+         List {
+@@ -59,7 +60,11 @@ struct FeatureListView: View {
+             }
+             AppUpdateSection(updater: self.updater)
+             Section {
+-                SwiftUI.Button("SideStore News", action: self.openNews)
++                ForEach(Array(self.pages.enumerated()), id: \.offset) { index, title in
++                    SwiftUI.Button(title) { self.openPage(index) }
++                }
++            } header: {
++                Text("SideStore 其他頁面")
+             }
+         }
+         .listStyle(.insetGrouped)
+@@ -109,25 +114,27 @@ struct FeatureListView: View {
+ final class FeaturesViewController: UIHostingController<FeatureListView> {
+     private let model: FeatureListModel
+ 
+-    init(newsNavigationController: UINavigationController) {
++    init(pages: [UINavigationController]) {
+         let featureGuard = FeatureGuard()
+         if let id = featureGuard.recoverFromLastLaunch() {
+             debugLog("[Features] The app ended while '\(id)' was on screen; it is now switched off.")
+         }
+         let model = FeatureListModel(featureGuard: featureGuard)
+         self.model = model
+-        super.init(rootView: FeatureListView(model: model, open: { _ in }, openNews: {}))
++        super.init(rootView: FeatureListView(model: model, open: { _ in }, pages: [], openPage: { _ in }))
+ 
+         self.title = "功能"
+         self.rootView = FeatureListView(
+             model: model,
+             open: { [weak self] feature in self?.open(feature) },
+-            openNews: { [weak self] in self?.present(newsNavigationController, animated: true) }
+-        )
+-        newsNavigationController.viewControllers.first?.navigationItem.leftBarButtonItem = UIBarButtonItem(
+-            systemItem: .done,
+-            primaryAction: UIAction { [weak newsNavigationController] _ in newsNavigationController?.dismiss(animated: true) }
++            pages: pages.map { $0.tabBarItem.title ?? $0.viewControllers.first?.title ?? "" },
++            openPage: { [weak self] index in self?.present(pages[index], animated: true) }
+         )
++        for page in pages {
++            let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak page] _ in page?.dismiss(animated: true) })
++            let item = page.viewControllers.first?.navigationItem
++            item?.leftBarButtonItems = [done] + (item?.leftBarButtonItems ?? [])
++        }
+     }
+ 
+     @MainActor required dynamic init?(coder aDecoder: NSCoder) {
+@@ -220,18 +227,26 @@ final class FeatureContainerViewController: UIViewController {
+ }
+ 
+ extension TabBarController {
+-    /// The iPhone tab bar has room for five tabs, so "功能" takes the place of News, which moves into its list.
+-    /// The other tabs keep their positions, which the deep links rely on.
+-    func installFeaturesTab() {
+-        guard var viewControllers = self.viewControllers,
+-              let newsNavigationController = viewControllers.first as? UINavigationController else { return }
+-
+-        let navigationController = UINavigationController(
+-            rootViewController: FeaturesViewController(newsNavigationController: newsNavigationController)
+-        )
+-        navigationController.navigationBar.prefersLargeTitles = true
+-        navigationController.tabBarItem = UITabBarItem(title: "功能", image: UIImage(systemName: "square.grid.2x2.fill"), tag: 0)
+-        viewControllers[0] = navigationController
++    /// "功能" takes the place of News. On iPhone, Sources and Browse move into its list as well,
++    /// which leaves 功能, My Apps and Settings in the tab bar. iPad keeps the other tabs for its sidebar.
++    func installFeaturesTab(identifiers: [String]) {
++        guard var viewControllers = self.viewControllers, viewControllers.count == identifiers.count,
++              let navigationControllers = viewControllers as? [UINavigationController] else { return }
++
++        let tabs = Dictionary(uniqueKeysWithValues: zip(identifiers, navigationControllers))
++        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
++        let moved = isPhone ? ["news", "sources", "browse"] : ["news"]
++
++        let features = UINavigationController(rootViewController: FeaturesViewController(pages: moved.compactMap { tabs[$0] }))
++        features.navigationBar.prefersLargeTitles = true
++        features.tabBarItem = UITabBarItem(title: "功能", image: UIImage(systemName: "square.grid.2x2.fill"), tag: 0)
++
++        if isPhone {
++            self.phoneTabs = tabs
++            viewControllers = [features] + identifiers.filter { !moved.contains($0) }.compactMap { tabs[$0] }
++        } else {
++            viewControllers[0] = features
++        }
+         self.setViewControllers(viewControllers, animated: false)
+     }
+ }
