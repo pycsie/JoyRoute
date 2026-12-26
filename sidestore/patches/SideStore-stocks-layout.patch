@@ -1,0 +1,88 @@
+diff --git a/SideStore/Features/Stocks/StockHostData.swift b/SideStore/Features/Stocks/StockHostData.swift
+index 99a07892..65520660 100644
+--- a/SideStore/Features/Stocks/StockHostData.swift
++++ b/SideStore/Features/Stocks/StockHostData.swift
+@@ -32,7 +32,7 @@ enum Stocks {
+ 
+         /// The token goes into a header, so it stays out of addresses and logs.
+         func request(_ path: String) -> URLRequest {
+-            var request = URLRequest(url: URL(string: self.base + path)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
++            var request = URLRequest(url: URL(string: self.base + path)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 40)
+             request.setValue(self.token, forHTTPHeaderField: "X-Access-Token")
+             return request
+         }
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index 15d35794..da604205 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -152,7 +152,7 @@ extension Stocks {
+                             }
+                             Text(self.rule(row, plan)).font(.footnote).foregroundStyle(.secondary)
+                             if let test = row.bt, let n = test.n, n > 0 {
+-                                Text("回測 \(n) 次・勝率 \(Format.money(test.win))%・平均 \(Format.percent(test.avg))・最差 \(Format.percent(test.worst))")
++                                Text("回測 \(n) 次・勝率 \(Format.money(test.win))%\n平均 \(Format.percent(test.avg))・最差 \(Format.percent(test.worst))")
+                                     .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                             }
+                         }
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 5e584b30..be3831bf 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -161,7 +161,7 @@ extension Stocks {
+         private func footer(_ portfolio: Portfolio) -> String {
+             var parts = [String]()
+             if let quote = portfolio.quote {
+-                parts.append("報價 \(quote.data_time ?? "—")（\(quote.phase ?? "")）")
++                parts.append(["報價：" + (quote.phase ?? "—"), quote.data_time ?? ""].filter { !$0.isEmpty }.joined(separator: " "))
+                 if portfolio.isTrading, let age = quote.age_sec, age > 120 { parts.append("⚠️ 報價已經 \(age / 60) 分鐘沒更新") }
+             }
+             if let missing = portfolio.summary.n_no_px, missing > 0 { parts.append("有 \(missing) 檔沒有報價，先不顯示總計") }
+@@ -218,30 +218,31 @@ extension Stocks {
+     struct HoldingRow: View {
+         let row: Portfolio.Row
+ 
++        /// The name has the first line to itself and the result, so long ETF names are not cut.
+         var body: some View {
+-            HStack(spacing: 10) {
+-                VStack(alignment: .leading, spacing: 3) {
+-                    HStack(spacing: 5) {
+-                        Text(self.row.name).font(.headline).foregroundStyle(Color.primary).lineLimit(1)
+-                        if !self.row.alerts.isEmpty {
+-                            Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).accessibilityLabel("有警訊")
+-                        }
++            VStack(alignment: .leading, spacing: 3) {
++                HStack(alignment: .firstTextBaseline, spacing: 5) {
++                    Text(self.row.name).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
++                    if !self.row.alerts.isEmpty {
++                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).accessibilityLabel("有警訊")
+                     }
+-                    Text("\(self.row.code)・\(Format.money(self.row.shares)) 股").font(.footnote).foregroundStyle(.secondary)
++                    Spacer(minLength: 8)
++                    Text(Format.signed(self.row.profit)).font(.headline.monospacedDigit()).foregroundStyle(Format.color(self.row.profit)).fixedSize()
+                 }
+-                Spacer()
+-                VStack(alignment: .trailing, spacing: 3) {
+-                    Text(Format.price(self.row.price)).font(.callout.monospacedDigit()).foregroundStyle(Color.primary)
+-                    Text("均 \(Format.price(self.row.avg))").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                HStack(alignment: .firstTextBaseline) {
++                    Text("\(self.row.code)・\(Format.money(self.row.shares)) 股").foregroundStyle(.secondary)
++                    Spacer(minLength: 8)
++                    Text(Format.ratio(self.row.profit, of: self.row.cost)).foregroundStyle(Format.color(self.row.profit))
+                 }
+-                VStack(alignment: .trailing, spacing: 3) {
+-                    Text(Format.signed(self.row.profit)).font(.callout.bold().monospacedDigit())
+-                    Text(Format.ratio(self.row.profit, of: self.row.cost)).font(.footnote.monospacedDigit())
++                .font(.footnote.monospacedDigit())
++                HStack(spacing: 12) {
++                    Text("現價 \(Format.price(self.row.price))")
++                    Text("均價 \(Format.price(self.row.avg))").foregroundStyle(.secondary)
+                 }
+-                .foregroundStyle(Format.color(self.row.profit))
+-                .frame(minWidth: 84, alignment: .trailing)
++                .font(.footnote.monospacedDigit())
+             }
+             .padding(.vertical, 2)
++            .accessibilityElement(children: .combine)
+         }
+     }
+ 

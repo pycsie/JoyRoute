@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上十處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上十一處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -17,6 +17,7 @@
 8. `patches/SideStore-app-update.patch`：App 顯示名稱改為「隨身匣」並換圖示（Bundle ID 不變）。「功能」頁可檢查 GitHub Releases、核對 SHA-256 後交給 My Apps 安裝；不會自動安裝，也不再列出官方 SideStore 的更新。
 9. `patches/SideStore-tabs.patch`：iPhone 底部只留「功能」、My Apps、Settings，News、Sources、Browse 改從「功能」頁開啟。
 10. `patches/SideStore-stockhost.patch`：台股改成顯示自架監控主機的資料：資產、KD 自動買賣和通知。App 只讀取，計算與下單都在主機；主機網址由使用者在 App 內貼上，只存在手機的鑰匙圈。App 在背景存活時會定期向主機查詢新通知並跳本機通知。
+11. `patches/SideStore-stocks-layout.patch`：台股持股列改成名稱獨占一行，不再截斷；主機回應等待時間由 20 秒改為 40 秒。
 
 ## 發佈新版
 
