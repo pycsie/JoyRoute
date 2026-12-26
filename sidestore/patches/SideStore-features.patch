@@ -101,99 +101,6 @@ index 9dfb2c5d..40a4762f 100644
          try await withRemotePairingRetry {
              if case .failure(let error) = await isMinimuxerReady() {
                  throw error.asOperationError
-diff --git a/SideStore/Features/Feature.swift b/SideStore/Features/Feature.swift
-new file mode 100644
-index 00000000..0aef07f9
---- /dev/null
-+++ b/SideStore/Features/Feature.swift
-@@ -0,0 +1,87 @@
-+//
-+//  Feature.swift
-+//
-+//  The list of personal features. `makeView` only runs when a feature is opened.
-+//
-+
-+import SwiftUI
-+
-+enum Feature: String, CaseIterable, Identifiable {
-+    case joyroute
-+    case stocks
-+    case house
-+    case artale
-+    case jobs
-+
-+    var id: String { self.rawValue }
-+
-+    var title: String {
-+        switch self {
-+        case .joyroute: return "模擬定位"
-+        case .stocks:   return "台股"
-+        case .house:    return "看房"
-+        case .artale:   return "Artale"
-+        case .jobs:     return "求職"
-+        }
-+    }
-+
-+    var subtitle: String {
-+        switch self {
-+        case .joyroute: return "定點、搖桿與路線"
-+        case .stocks:   return "持股分帳與買賣價位"
-+        case .house:    return "物件紀錄與比較"
-+        case .artale:   return "角色進度與練功筆記"
-+        case .jobs:     return "職缺與面試進度"
-+        }
-+    }
-+
-+    var icon: String {
-+        switch self {
-+        case .joyroute: return "location.fill"
-+        case .stocks:   return "chart.line.uptrend.xyaxis"
-+        case .house:    return "house.fill"
-+        case .artale:   return "gamecontroller.fill"
-+        case .jobs:     return "briefcase.fill"
-+        }
-+    }
-+
-+    var color: Color {
-+        switch self {
-+        case .joyroute: return .teal
-+        case .stocks:   return .red
-+        case .house:    return .orange
-+        case .artale:   return .green
-+        case .jobs:     return .blue
-+        }
-+    }
-+
-+    @MainActor
-+    func makeView() -> AnyView {
-+        switch self {
-+        case .joyroute:
-+            return AnyView(FeaturePlaceholderView(feature: self, note: "併入之前，請繼續使用獨立的 JoyRoute App。"))
-+        case .stocks, .house, .artale, .jobs:
-+            return AnyView(FeaturePlaceholderView(feature: self, note: nil))
-+        }
-+    }
-+}
-+
-+struct FeaturePlaceholderView: View {
-+    let feature: Feature
-+    let note: String?
-+
-+    var body: some View {
-+        VStack(spacing: 12) {
-+            Image(systemName: self.feature.icon)
-+                .font(.system(size: 44))
-+                .foregroundColor(self.feature.color)
-+                .accessibilityHidden(true)
-+            Text("尚未完成").font(.title2.bold())
-+            Text(self.note ?? "這裡之後會放：\(self.feature.subtitle)。")
-+                .foregroundColor(.secondary)
-+                .multilineTextAlignment(.center)
-+        }
-+        .padding(32)
-+        .frame(maxWidth: .infinity, maxHeight: .infinity)
-+    }
-+}
 diff --git a/SideStore/Features/FeatureGuard.swift b/SideStore/Features/FeatureGuard.swift
 new file mode 100644
 index 00000000..dbf0f54d
@@ -342,7 +249,7 @@ index 00000000..a1462104
 +}
 diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
 new file mode 100644
-index 00000000..305604b2
+index 00000000..a04352f4
 --- /dev/null
 +++ b/SideStore/Features/FeaturesViewController.swift
 @@ -0,0 +1,214 @@
@@ -357,7 +264,7 @@ index 00000000..305604b2
 +
 +@MainActor
 +final class FeatureListModel: ObservableObject {
-+    @Published private(set) var statuses: [Feature: FeatureGuard.Status] = [:]
++    @Published private(set) var statuses: [PersonalFeature: FeatureGuard.Status] = [:]
 +    let featureGuard: FeatureGuard
 +
 +    init(featureGuard: FeatureGuard) {
@@ -365,34 +272,34 @@ index 00000000..305604b2
 +        self.reload()
 +    }
 +
-+    func status(of feature: Feature) -> FeatureGuard.Status {
++    func status(of feature: PersonalFeature) -> FeatureGuard.Status {
 +        self.statuses[feature] ?? .enabled
 +    }
 +
-+    func setEnabled(_ isEnabled: Bool, for feature: Feature) {
++    func setEnabled(_ isEnabled: Bool, for feature: PersonalFeature) {
 +        self.featureGuard.setEnabled(isEnabled, for: feature.id)
 +        self.reload()
 +    }
 +
 +    private func reload() {
-+        self.statuses = Dictionary(uniqueKeysWithValues: Feature.allCases.map { ($0, self.featureGuard.status(of: $0.id)) })
++        self.statuses = Dictionary(uniqueKeysWithValues: PersonalFeature.allCases.map { ($0, self.featureGuard.status(of: $0.id)) })
 +    }
 +}
 +
 +struct FeatureListView: View {
 +    @ObservedObject var model: FeatureListModel
-+    let open: (Feature) -> Void
++    let open: (PersonalFeature) -> Void
 +    let openNews: () -> Void
 +
 +    var body: some View {
 +        List {
 +            Section {
-+                ForEach(Feature.allCases) { feature in
++                ForEach(PersonalFeature.allCases) { feature in
 +                    self.row(feature)
 +                }
 +            }
 +            Section {
-+                ForEach(Feature.allCases) { feature in
++                ForEach(PersonalFeature.allCases) { feature in
 +                    Toggle(feature.title, isOn: Binding(
 +                        get: { self.model.status(of: feature) == .enabled },
 +                        set: { self.model.setEnabled($0, for: feature) }
@@ -410,7 +317,7 @@ index 00000000..305604b2
 +        .listStyle(.insetGrouped)
 +    }
 +
-+    private func row(_ feature: Feature) -> some View {
++    private func row(_ feature: PersonalFeature) -> some View {
 +        let status = self.model.status(of: feature)
 +        return Button {
 +            self.open(feature)
@@ -441,7 +348,7 @@ index 00000000..305604b2
 +        .disabled(status != .enabled)
 +    }
 +
-+    private func detail(_ feature: Feature, status: FeatureGuard.Status) -> String {
++    private func detail(_ feature: PersonalFeature, status: FeatureGuard.Status) -> String {
 +        switch status {
 +        case .enabled:            return feature.subtitle
 +        case .disabledByUser:     return "已停用"
@@ -478,7 +385,7 @@ index 00000000..305604b2
 +        fatalError("init(coder:) has not been implemented")
 +    }
 +
-+    private func open(_ feature: Feature) {
++    private func open(_ feature: PersonalFeature) {
 +        guard self.model.status(of: feature) == .enabled else { return }
 +        let viewController = FeatureContainerViewController(feature: feature, featureGuard: self.model.featureGuard)
 +        self.navigationController?.pushViewController(viewController, animated: true)
@@ -487,11 +394,11 @@ index 00000000..305604b2
 +
 +/// Holds one open feature, and tells the guard while it is on screen.
 +final class FeatureContainerViewController: UIViewController {
-+    private let feature: Feature
++    private let feature: PersonalFeature
 +    private let featureGuard: FeatureGuard
 +    private var isOnScreen = false
 +
-+    init(feature: Feature, featureGuard: FeatureGuard) {
++    init(feature: PersonalFeature, featureGuard: FeatureGuard) {
 +        self.feature = feature
 +        self.featureGuard = featureGuard
 +        super.init(nibName: nil, bundle: nil)
@@ -558,5 +465,98 @@ index 00000000..305604b2
 +        navigationController.tabBarItem = UITabBarItem(title: "功能", image: UIImage(systemName: "square.grid.2x2.fill"), tag: 0)
 +        viewControllers[0] = navigationController
 +        self.setViewControllers(viewControllers, animated: false)
++    }
++}
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+new file mode 100644
+index 00000000..ca0a96c6
+--- /dev/null
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -0,0 +1,87 @@
++//
++//  PersonalFeature.swift
++//
++//  The list of personal features. `makeView` only runs when a feature is opened.
++//
++
++import SwiftUI
++
++enum PersonalFeature: String, CaseIterable, Identifiable {
++    case joyroute
++    case stocks
++    case house
++    case artale
++    case jobs
++
++    var id: String { self.rawValue }
++
++    var title: String {
++        switch self {
++        case .joyroute: return "模擬定位"
++        case .stocks:   return "台股"
++        case .house:    return "看房"
++        case .artale:   return "Artale"
++        case .jobs:     return "求職"
++        }
++    }
++
++    var subtitle: String {
++        switch self {
++        case .joyroute: return "定點、搖桿與路線"
++        case .stocks:   return "持股分帳與買賣價位"
++        case .house:    return "物件紀錄與比較"
++        case .artale:   return "角色進度與練功筆記"
++        case .jobs:     return "職缺與面試進度"
++        }
++    }
++
++    var icon: String {
++        switch self {
++        case .joyroute: return "location.fill"
++        case .stocks:   return "chart.line.uptrend.xyaxis"
++        case .house:    return "house.fill"
++        case .artale:   return "gamecontroller.fill"
++        case .jobs:     return "briefcase.fill"
++        }
++    }
++
++    var color: Color {
++        switch self {
++        case .joyroute: return .teal
++        case .stocks:   return .red
++        case .house:    return .orange
++        case .artale:   return .green
++        case .jobs:     return .blue
++        }
++    }
++
++    @MainActor
++    func makeView() -> AnyView {
++        switch self {
++        case .joyroute:
++            return AnyView(FeaturePlaceholderView(feature: self, note: "併入之前，請繼續使用獨立的 JoyRoute App。"))
++        case .stocks, .house, .artale, .jobs:
++            return AnyView(FeaturePlaceholderView(feature: self, note: nil))
++        }
++    }
++}
++
++struct FeaturePlaceholderView: View {
++    let feature: PersonalFeature
++    let note: String?
++
++    var body: some View {
++        VStack(spacing: 12) {
++            Image(systemName: self.feature.icon)
++                .font(.system(size: 44))
++                .foregroundColor(self.feature.color)
++                .accessibilityHidden(true)
++            Text("尚未完成").font(.title2.bold())
++            Text(self.note ?? "這裡之後會放：\(self.feature.subtitle)。")
++                .foregroundColor(.secondary)
++                .multilineTextAlignment(.center)
++        }
++        .padding(32)
++        .frame(maxWidth: .infinity, maxHeight: .infinity)
 +    }
 +}
