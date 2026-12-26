@@ -1,0 +1,2004 @@
+diff --git a/AltStore/AppDelegate.swift b/AltStore/AppDelegate.swift
+index eb41f3e3..922ff4df 100644
+--- a/AltStore/AppDelegate.swift
++++ b/AltStore/AppDelegate.swift
+@@ -408,6 +408,7 @@ extension AppDelegate
+     func application(_ application: UIApplication, performFetchWithCompletionHandler backgroundFetchCompletionHandler: @escaping (UIBackgroundFetchResult) -> Void)
+     {
+         BackgroundServiceManager.ensureBackgroundServicesStarted()
++        Task { @MainActor in Stocks.Host.shared.startPolling() }
+         #if !os(tvOS)
+         if UserDefaults.standard.isBackgroundRefreshEnabled && !UserDefaults.standard.presentedLaunchReminderNotification
+         {
+diff --git a/AltStore/SceneDelegate.swift b/AltStore/SceneDelegate.swift
+index 536191e5..463765ac 100644
+--- a/AltStore/SceneDelegate.swift
++++ b/AltStore/SceneDelegate.swift
+@@ -48,6 +48,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate
+     {
+         debugLog("[SceneDelegate] sceneDidBecomeActive() invoked")
+         AutoRefreshManager.shared.appDidBecomeActive()
++        Stocks.Host.shared.startPolling()
+         defer {
+             // dump sidebackup logs if any
+             Task.detached { await AppDelegate.dumpSideBackupLogsIfNeeded() }
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+index 231e474a..12933e20 100644
+--- a/SideStore/Features/FeaturesViewController.swift
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -24,6 +24,7 @@ final class FeatureListModel: ObservableObject {
+     func setEnabled(_ isEnabled: Bool, for feature: PersonalFeature) {
+         if feature == .joyroute, !isEnabled { JoyRoute.stopSimulating?() }
+         self.featureGuard.setEnabled(isEnabled, for: feature.id)
++        if feature == .stocks { Stocks.Host.shared.startPolling() }
+         self.reload()
+     }
+ 
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index 5e5adf5c..97466d11 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -26,7 +26,7 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+     var subtitle: String {
+         switch self {
+         case .joyroute: return "定點、搖桿與路線"
+-        case .stocks:   return "持股分帳與買賣價位"
++        case .stocks:   return "資產、KD 與通知"
+         case .house:    return "物件紀錄與比較"
+         case .jobs:     return "職缺與面試進度"
+         }
+diff --git a/SideStore/Features/Stocks/HoldingScreen.swift b/SideStore/Features/Stocks/HoldingScreen.swift
+deleted file mode 100644
+index 6411b0cc..00000000
+--- a/SideStore/Features/Stocks/HoldingScreen.swift
++++ /dev/null
+@@ -1,292 +0,0 @@
+-//
+-//  HoldingScreen.swift
+-//
+-
+-import SwiftUI
+-
+-@available(iOS 17.0, *)
+-extension Stocks {
+-    struct HoldingScreen: View {
+-        private enum Sheet: Identifiable {
+-            case edit, trade
+-            var id: Self { self }
+-        }
+-
+-        @ObservedObject var model: Model
+-        let id: Holding.ID
+-        @Environment(\.dismiss) private var dismiss
+-        @State private var price = ""
+-        @State private var sheet: Sheet?
+-        @State private var isDeleting = false
+-
+-        var body: some View {
+-            NavigationStack {
+-                if let holding = self.model.holding(self.id) {
+-                    self.content(holding)
+-                }
+-            }
+-        }
+-
+-        private func content(_ holding: Holding) -> some View {
+-            let position = (try? holding.position()) ?? Position()
+-            return List {
+-                Section {
+-                    LabeledContent("持有", value: position.shares > 0 ? Format.shares(position.shares) : "未持有")
+-                    if let average = position.averageCost {
+-                        LabeledContent("均價（含手續費）", value: Format.price(average))
+-                        LabeledContent("成本", value: Format.money(position.cost))
+-                    }
+-                    if let value = holding.marketValue(position, fees: self.model.ledger.fees) {
+-                        self.result("未實現損益", value - position.cost)
+-                    }
+-                    self.result("已實現損益", position.realized)
+-                    LabeledContent("現金股利", value: Format.money(position.dividends))
+-                }
+-                Section {
+-                    HStack {
+-                        NumberField(title: "現價", text: self.$price)
+-                        Button("更新") { self.updatePrice() }.buttonStyle(.bordered)
+-                    }
+-                    LabeledContent("買進價（以下）", value: holding.buyBelow.map(Format.price) ?? "未設定")
+-                    LabeledContent("賣出價（以上）", value: holding.sellAbove.map(Format.price) ?? "未設定")
+-                } footer: {
+-                    if let day = holding.lastPriceDay { Text("現價輸入於 \(day)") }
+-                }
+-                Section("交易紀錄") {
+-                    Button { self.sheet = .trade } label: { Label("新增交易", systemImage: "plus") }
+-                    ForEach(holding.sortedTrades.reversed()) { trade in
+-                        TradeRow(trade: trade)
+-                            .swipeActions {
+-                                Button("刪除", role: .destructive) {
+-                                    self.model.change(self.id) { $0.trades.removeAll { $0.id == trade.id } }
+-                                }
+-                            }
+-                    }
+-                }
+-                Section {
+-                    Button("修改名稱、分類與價位") { self.sheet = .edit }
+-                    Button("刪除這檔股票", role: .destructive) { self.isDeleting = true }
+-                }
+-            }
+-            .navigationTitle("\(holding.name) \(holding.symbol)")
+-            .navigationBarTitleDisplayMode(.inline)
+-            .toolbar { Button("完成") { self.dismiss() } }
+-            .onAppear { self.price = Format.text(holding.lastPrice) }
+-            .sheet(item: self.$sheet) { sheet in
+-                switch sheet {
+-                case .edit: HoldingEditor(model: self.model, holding: holding, bucket: holding.bucket)
+-                case .trade: TradeEditor(model: self.model, holding: holding)
+-                }
+-            }
+-            .confirmationDialog("刪除「\(holding.name)」？", isPresented: self.$isDeleting, titleVisibility: .visible) {
+-                Button("刪除", role: .destructive) {
+-                    if self.model.change({ $0.holdings.removeAll { $0.id == self.id } }) { self.dismiss() }
+-                }
+-            } message: {
+-                Text("\(holding.trades.count) 筆交易紀錄會一起刪除，無法復原。")
+-            }
+-            .modifier(AlertModifier(model: self.model, isActive: self.sheet == nil))
+-        }
+-
+-        private func result(_ title: String, _ value: Decimal) -> some View {
+-            LabeledContent(title) { Text(Format.signed(value)).foregroundStyle(Format.color(value)) }
+-        }
+-
+-        private func updatePrice() {
+-            if self.price.isEmpty {
+-                self.model.change(self.id) { $0.lastPrice = nil; $0.lastPriceDay = nil }
+-                return
+-            }
+-            guard let price = Stocks.decimal(self.price), price > 0 else {
+-                self.model.alert = "現價請填大於 0 的數字。"
+-                return
+-            }
+-            self.model.change(self.id) { $0.lastPrice = price; $0.lastPriceDay = Model.today() }
+-        }
+-    }
+-
+-    struct TradeRow: View {
+-        let trade: Trade
+-
+-        var body: some View {
+-            HStack {
+-                VStack(alignment: .leading) {
+-                    Text(self.trade.action.title)
+-                    Text(self.trade.day).font(.footnote).foregroundStyle(.secondary)
+-                }
+-                Spacer()
+-                VStack(alignment: .trailing) {
+-                    switch self.trade.action {
+-                    case .buy, .sell:
+-                        Text("\(Format.shares(self.trade.shares)) × \(Format.price(self.trade.price))")
+-                        Text("費 \(Format.money(self.trade.fee))" + (self.trade.action == .sell ? "・稅 \(Format.money(self.trade.tax))" : ""))
+-                            .font(.footnote).foregroundStyle(.secondary)
+-                    case .bonus:
+-                        Text("+\(Format.shares(self.trade.shares))")
+-                    case .dividend:
+-                        Text(Format.money(self.trade.cash))
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    struct HoldingEditor: View {
+-        @ObservedObject var model: Model
+-        let holding: Holding?
+-        @Environment(\.dismiss) private var dismiss
+-        @State private var symbol: String
+-        @State private var name: String
+-        @State private var kind: Kind
+-        @State private var bucket: Bucket
+-        @State private var buyBelow: String
+-        @State private var sellAbove: String
+-
+-        init(model: Model, holding: Holding?, bucket: Bucket) {
+-            self.model = model
+-            self.holding = holding
+-            _symbol = State(initialValue: holding?.symbol ?? "")
+-            _name = State(initialValue: holding?.name ?? "")
+-            _kind = State(initialValue: holding?.kind ?? .stock)
+-            _bucket = State(initialValue: bucket)
+-            _buyBelow = State(initialValue: Format.text(holding?.buyBelow))
+-            _sellAbove = State(initialValue: Format.text(holding?.sellAbove))
+-        }
+-
+-        var body: some View {
+-            NavigationStack {
+-                Form {
+-                    Section {
+-                        LabeledContent("代號") {
+-                            TextField("代號", text: self.$symbol).multilineTextAlignment(.trailing)
+-                                .textInputAutocapitalization(.characters).autocorrectionDisabled()
+-                        }
+-                        LabeledContent("名稱") { TextField("名稱", text: self.$name).multilineTextAlignment(.trailing) }
+-                        Picker("類型", selection: self.$kind) { ForEach(Kind.allCases) { Text($0.title).tag($0) } }
+-                        Picker("分類", selection: self.$bucket) { ForEach(Bucket.allCases) { Text($0.title).tag($0) } }
+-                    } footer: {
+-                        Text("同一檔可以分別放在短線和長期，兩邊的成本分開計算。")
+-                    }
+-                    Section("價位（可不填）") {
+-                        NumberField(title: "買進價（以下）", text: self.$buyBelow, prompt: "未設定")
+-                        NumberField(title: "賣出價（以上）", text: self.$sellAbove, prompt: "未設定")
+-                    }
+-                }
+-                .navigationTitle(self.holding == nil ? "新增股票" : "修改")
+-                .navigationBarTitleDisplayMode(.inline)
+-                .toolbar {
+-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { self.dismiss() } }
+-                    ToolbarItem(placement: .confirmationAction) { Button("儲存") { self.save() }.disabled(self.trimmedSymbol.isEmpty) }
+-                }
+-                .modifier(AlertModifier(model: self.model, isActive: true))
+-            }
+-        }
+-
+-        private var trimmedSymbol: String { self.symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+-
+-        private func save() {
+-            let limits = [self.buyBelow, self.sellAbove].map { $0.isEmpty ? Decimal?.none : Stocks.decimal($0) }
+-            let texts = [self.buyBelow, self.sellAbove]
+-            for (limit, text) in zip(limits, texts) where !text.isEmpty && (limit ?? 0) <= 0 {
+-                self.model.alert = "價位請填大於 0 的數字，或留空。"
+-                return
+-            }
+-            var holding = self.holding.flatMap { self.model.holding($0.id) }
+-                ?? Holding(symbol: "", name: "", kind: self.kind, bucket: self.bucket)
+-            let name = self.name.trimmingCharacters(in: .whitespacesAndNewlines)
+-            holding.symbol = self.trimmedSymbol
+-            holding.name = name.isEmpty ? self.trimmedSymbol : name
+-            holding.kind = self.kind
+-            holding.bucket = self.bucket
+-            holding.buyBelow = limits[0]
+-            holding.sellAbove = limits[1]
+-            let isSaved = self.model.change { ledger in
+-                if let index = ledger.holdings.firstIndex(where: { $0.id == holding.id }) {
+-                    ledger.holdings[index] = holding
+-                } else {
+-                    ledger.holdings.append(holding)
+-                }
+-            }
+-            if isSaved { self.dismiss() }
+-        }
+-    }
+-
+-    struct TradeEditor: View {
+-        @ObservedObject var model: Model
+-        let holding: Holding
+-        @Environment(\.dismiss) private var dismiss
+-        @State private var action: Trade.Action = .buy
+-        @State private var date = Date()
+-        @State private var shares = ""
+-        @State private var price = ""
+-        @State private var cash = ""
+-        /// Empty means "use the calculated amount".
+-        @State private var fee = ""
+-        @State private var tax = ""
+-
+-        var body: some View {
+-            NavigationStack {
+-                Form {
+-                    Section {
+-                        Picker("種類", selection: self.$action) { ForEach(Trade.Action.allCases) { Text($0.title).tag($0) } }
+-                        DatePicker("日期", selection: self.$date, in: ...Date(), displayedComponents: .date)
+-                        if self.action == .dividend {
+-                            NumberField(title: "實收金額", text: self.$cash)
+-                        } else {
+-                            NumberField(title: self.action == .bonus ? "增加股數" : "股數", text: self.$shares, prompt: "1 張 = 1000", isWhole: true)
+-                        }
+-                        if self.isDeal { NumberField(title: "成交價", text: self.$price) }
+-                    } footer: {
+-                        if self.action == .bonus { Text("股票股利或分割後多出來的股數，總成本不變、均價會下降。") }
+-                    }
+-                    if self.isDeal {
+-                        Section {
+-                            NumberField(title: "手續費", text: self.$fee, prompt: Format.money(self.calculatedFee))
+-                            if self.action == .sell { NumberField(title: "證交稅", text: self.$tax, prompt: Format.money(self.calculatedTax)) }
+-                            LabeledContent(self.action == .buy ? "應付" : "應收", value: Format.money(self.total))
+-                        } footer: {
+-                            Text("留空會使用自動計算的金額。當沖稅率不同，或和券商對帳單不符時，請直接填實際金額。")
+-                        }
+-                    }
+-                }
+-                .navigationTitle("新增交易")
+-                .navigationBarTitleDisplayMode(.inline)
+-                .toolbar {
+-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { self.dismiss() } }
+-                    ToolbarItem(placement: .confirmationAction) { Button("儲存") { self.save() } }
+-                }
+-                .modifier(AlertModifier(model: self.model, isActive: true))
+-            }
+-        }
+-
+-        private var isDeal: Bool { self.action == .buy || self.action == .sell }
+-        private var amount: Decimal { (Stocks.decimal(self.price) ?? 0) * Decimal(Int(self.shares) ?? 0) }
+-        private var calculatedFee: Decimal { self.model.ledger.fees.fee(amount: self.amount) }
+-        private var calculatedTax: Decimal { self.model.ledger.fees.tax(amount: self.amount, kind: self.holding.kind) }
+-        private var total: Decimal {
+-            let fee = Stocks.decimal(self.fee) ?? self.calculatedFee
+-            return self.action == .buy ? self.amount + fee : self.amount - fee - (Stocks.decimal(self.tax) ?? self.calculatedTax)
+-        }
+-
+-        private func save() {
+-            var trade = Trade(action: self.action, day: Model.day(self.date))
+-            if self.action == .dividend {
+-                trade.cash = Stocks.decimal(self.cash) ?? 0
+-            } else {
+-                trade.shares = Int(self.shares) ?? 0
+-            }
+-            if self.isDeal {
+-                // A typo must not silently fall back to the calculated amount.
+-                guard self.fee.isEmpty || Stocks.decimal(self.fee) != nil,
+-                      self.action == .buy || self.tax.isEmpty || Stocks.decimal(self.tax) != nil else {
+-                    self.model.alert = "手續費和稅請填數字，或留空。"
+-                    return
+-                }
+-                trade.price = Stocks.decimal(self.price) ?? 0
+-                trade.fee = Stocks.decimal(self.fee) ?? self.calculatedFee
+-                if self.action == .sell { trade.tax = Stocks.decimal(self.tax) ?? self.calculatedTax }
+-            }
+-            if self.model.change(self.holding.id, { $0.trades.append(trade) }) { self.dismiss() }
+-        }
+-    }
+-}
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+new file mode 100644
+index 00000000..2d96a83c
+--- /dev/null
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -0,0 +1,159 @@
++//
++//  StockHost.swift
++//
++//  Talks to the host and turns its notices into notifications on this iPhone.
++//
++
++import Security
++import SwiftUI
++import UserNotifications
++
++extension Stocks {
++    /// SideStore has a `Button` of its own.
++    typealias Button = SwiftUI.Button
++
++    @MainActor
++    static func makeView() -> AnyView {
++        if #available(iOS 17.0, *) { return AnyView(StocksScreen()) }
++        return AnyView(Text("台股需要 iOS 17 以上。").padding())
++    }
++
++    enum HostError: LocalizedError {
++        case noAddress, token, notSupported, status(Int), unreadable
++
++        var errorDescription: String? {
++            switch self {
++            case .noAddress:        return "還沒設定主機網址。"
++            case .token:            return "存取碼不對。請到設定貼上最新的網址。"
++            case .notSupported:     return "主機還沒有這個功能，需要先更新主機程式。"
++            case .status(let code): return "主機回應異常（\(code)）。主機可能正在重新啟動，請稍後再試。"
++            case .unreadable:       return "看不懂主機回傳的資料。主機網址可能已經換了，或版本不同。"
++            }
++        }
++    }
++
++    /// Kept on this device only: not synced, not in the code, not in a backup.
++    enum Secret {
++        private static let query: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: "Features.stocks",
++            kSecAttrAccount as String: "address",
++        ]
++
++        static func load() -> Address? {
++            var query = self.query
++            query[kSecReturnData as String] = true
++            var result: CFTypeRef?
++            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
++            return String(data: data, encoding: .utf8).flatMap(Address.init)
++        }
++
++        static func save(_ address: Address?) -> Bool {
++            SecItemDelete(self.query as CFDictionary)
++            guard let address else { return true }
++            var item = self.query
++            item[kSecValueData as String] = Data(address.text.utf8)
++            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
++            return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
++        }
++    }
++
++    @MainActor
++    final class Host: ObservableObject {
++        static let shared = Host()
++
++        @Published private(set) var address = Secret.load()
++        @Published private(set) var portfolio: Portfolio?
++        @Published private(set) var error: String?
++        @Published private(set) var notices: [Notice] = []
++        @Published private(set) var noticeError: String?
++
++        private static let lastNoticeKey = "Features.stocks.lastNotice"
++        private var pollTask: Task<Void, Never>?
++
++        func setAddress(_ address: Address?) -> Bool {
++            let isSameHost = address != nil && address?.token == self.address?.token
++            guard Secret.save(address) else { return false }
++            self.address = address
++            self.portfolio = nil
++            self.error = nil
++            self.notices = []
++            // Only the address changes when the host restarts; keep the place in its notices then.
++            if !isSameHost { UserDefaults.standard.removeObject(forKey: Self.lastNoticeKey) }
++            self.startPolling()
++            return true
++        }
++
++        func refresh() async {
++            do {
++                let portfolio: Portfolio = try await self.get("/api/holdings")
++                self.error = portfolio.error
++                self.portfolio = portfolio
++            } catch {
++                guard !Task.isCancelled else { return }
++                self.error = Self.describe(error)
++            }
++        }
++
++        // MARK: Notices
++
++        /// Runs for as long as iOS keeps the app alive.
++        func startPolling() {
++            self.pollTask?.cancel()
++            self.pollTask = nil
++            guard self.address != nil, FeatureGuard().status(of: PersonalFeature.stocks.id) == .enabled else { return }
++            self.pollTask = Task { [weak self] in
++                while !Task.isCancelled {
++                    await self?.checkNotices()
++                    try? await Task.sleep(nanoseconds: UInt64(Stocks.pollInterval(at: Date()) * 1_000_000_000))
++                }
++            }
++        }
++
++        func checkNotices() async {
++            guard self.address != nil else { return }
++            do {
++                let answer: Notices = try await self.get("/api/notify/recent")
++                let stored = UserDefaults.standard.object(forKey: Self.lastNoticeKey) as? NSNumber
++                let (announce, last) = Stocks.newNotices(answer.items, after: stored?.int64Value)
++                UserDefaults.standard.set(NSNumber(value: last), forKey: Self.lastNoticeKey)
++                self.notices = answer.items.sorted { $0.id > $1.id }
++                self.noticeError = nil
++                for notice in announce.suffix(5) {
++                    await Self.notify(id: "stocks-\(notice.id)", body: notice.text)
++                }
++            } catch {
++                guard !Task.isCancelled else { return }
++                self.noticeError = Self.describe(error)
++            }
++        }
++
++        static func notify(id: String, body: String) async {
++            let content = UNMutableNotificationContent()
++            content.title = "台股"
++            content.body = body
++            content.sound = .default
++            content.threadIdentifier = "stocks"
++            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
++        }
++
++        // MARK: Requests
++
++        private func get<Answer: Decodable>(_ path: String) async throws -> Answer {
++            guard let address = self.address else { throw HostError.noAddress }
++            let (data, response) = try await URLSession.shared.data(for: address.request(path))
++            switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
++            case 200: break
++            case 401: throw HostError.token
++            case 404: throw HostError.notSupported
++            case let code: throw HostError.status(code)
++            }
++            do { return try JSONDecoder().decode(Answer.self, from: data) } catch { throw HostError.unreadable }
++        }
++
++        private static func describe(_ error: Error) -> String {
++            guard error is URLError else { return error.localizedDescription }
++            return "連不到主機。可能是網路不通，或主機重新啟動後換了網址；換了的話請到設定貼上新的。\n（\(error.localizedDescription)）"
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StockHostData.swift b/SideStore/Features/Stocks/StockHostData.swift
+new file mode 100644
+index 00000000..99a07892
+--- /dev/null
++++ b/SideStore/Features/Stocks/StockHostData.swift
+@@ -0,0 +1,280 @@
++//
++//  StockHostData.swift
++//
++//  What the stock monitor host answers. Foundation only, so it can be tested without the app.
++//  The host does all the calculating and trading; the app only reads.
++//
++
++import Foundation
++
++enum Stocks {
++    /// The link the host hands out: https://name.example.com/?token=...
++    struct Address: Equatable {
++        let base: String
++        let token: String
++
++        init?(_ text: String) {
++            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
++            // https only: the token travels with every request.
++            guard let parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
++                  let host = parts.host?.lowercased(), host.contains("."), parts.user == nil, parts.password == nil,
++                  let token = parts.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty else { return nil }
++            self.base = "https://" + host + (parts.port.map { ":\($0)" } ?? "")
++            self.token = token
++        }
++
++        var text: String {
++            var parts = URLComponents(string: self.base)!
++            parts.path = "/"
++            parts.queryItems = [URLQueryItem(name: "token", value: self.token)]
++            return parts.string!
++        }
++
++        /// The token goes into a header, so it stays out of addresses and logs.
++        func request(_ path: String) -> URLRequest {
++            var request = URLRequest(url: URL(string: self.base + path)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
++            request.setValue(self.token, forHTTPHeaderField: "X-Access-Token")
++            return request
++        }
++    }
++
++    struct Portfolio: Decodable {
++        struct Summary: Decodable {
++            let invested: Double?
++            let value: Double?
++            let sell_est: Double?
++            let unreal_net: Double?
++            let div: Double?
++            let n_no_px: Int?
++        }
++        struct Warning: Decodable {
++            let t: String
++            let lv: Int
++        }
++        struct Yield: Decodable {
++            let dy: Double?
++            let pe: Double?
++            let pe_pct: Double?
++        }
++        struct Row: Decodable, Identifiable {
++            let code: String
++            let name: String
++            let shares: Double
++            let avg: Double?
++            let cost: Double
++            let price: Double?
++            let px_src: String?
++            let px_date: String?
++            let value: Double?
++            let sell_est: Double?
++            let unreal_net: Double?
++            let div: Double?
++            let weight: Double?
++            let ma20: Double?
++            let ma60: Double?
++            let vs_ma60: Double?
++            let chg20: Double?
++            let vol20: Double?
++            let warns: [Warning]?
++            let yv: Yield?
++            var id: String { self.code }
++
++            enum CodingKeys: String, CodingKey {
++                case code, name, shares, avg, cost, price, px_src, px_date, value, sell_est, unreal_net, div, weight
++                case ma20, ma60, vs_ma60, chg20, vol20, warns, yv
++            }
++            init(from decoder: Decoder) throws {
++                let c = try decoder.container(keyedBy: CodingKeys.self)
++                self.code = try c.decode(String.self, forKey: .code)
++                self.name = try c.decode(String.self, forKey: .name)
++                self.shares = try c.decode(Double.self, forKey: .shares)
++                self.cost = try c.decode(Double.self, forKey: .cost)
++                self.avg = try c.decodeIfPresent(Double.self, forKey: .avg)
++                self.price = try c.decodeIfPresent(Double.self, forKey: .price)
++                self.px_src = try c.decodeIfPresent(String.self, forKey: .px_src)
++                self.px_date = try c.decodeIfPresent(String.self, forKey: .px_date)
++                self.value = try c.decodeIfPresent(Double.self, forKey: .value)
++                self.sell_est = try c.decodeIfPresent(Double.self, forKey: .sell_est)
++                self.unreal_net = try c.decodeIfPresent(Double.self, forKey: .unreal_net)
++                self.div = try c.decodeIfPresent(Double.self, forKey: .div)
++                self.weight = try c.decodeIfPresent(Double.self, forKey: .weight)
++                self.ma20 = try c.decodeIfPresent(Double.self, forKey: .ma20)
++                self.ma60 = try c.decodeIfPresent(Double.self, forKey: .ma60)
++                self.vs_ma60 = try c.decodeIfPresent(Double.self, forKey: .vs_ma60)
++                self.chg20 = try c.decodeIfPresent(Double.self, forKey: .chg20)
++                self.vol20 = try c.decodeIfPresent(Double.self, forKey: .vol20)
++                self.warns = try c.decodeIfPresent([Warning].self, forKey: .warns)
++                self.yv = try? c.decodeIfPresent(Yield.self, forKey: .yv)
++            }
++
++            /// After the fee and tax of selling, like the broker's app and the host's own page.
++            var profit: Double? { self.unreal_net }
++            var profitWithDividends: Double? { self.unreal_net.map { $0 + (self.div ?? 0) } }
++            /// Levels 2 and 3 need attention; level 0 is good news.
++            var alerts: [String] { (self.warns ?? []).filter { $0.lv >= 2 }.map(\.t) }
++        }
++        struct Quote: Decodable {
++            let data_time: String?
++            let phase: String?
++            let phase_code: String?
++            let age_sec: Int?
++        }
++        struct Sync: Decodable {
++            let at: String?
++            let msg: String?
++        }
++
++        let rows: [Row]
++        let summary: Summary
++        let risks: [String]?
++        let updated: String?
++        let quote: Quote?
++        let sync: Sync?
++        let error: String?
++        let kd: KD?
++
++        enum CodingKeys: String, CodingKey { case rows, summary, risks, updated, quote, sync, error, kd = "kdt" }
++        init(from decoder: Decoder) throws {
++            let c = try decoder.container(keyedBy: CodingKeys.self)
++            self.rows = try c.decode([Row].self, forKey: .rows)
++            self.summary = try c.decode(Summary.self, forKey: .summary)
++            self.risks = try? c.decodeIfPresent([String].self, forKey: .risks)
++            self.updated = try? c.decodeIfPresent(String.self, forKey: .updated)
++            self.quote = try? c.decodeIfPresent(Quote.self, forKey: .quote)
++            self.sync = try? c.decodeIfPresent(Sync.self, forKey: .sync)
++            self.error = try? c.decodeIfPresent(String.self, forKey: .error)
++            self.kd = try? c.decodeIfPresent(KD.self, forKey: .kd)
++        }
++
++        var isTrading: Bool { self.quote?.phase_code == "open" || self.quote?.phase_code == "closing" }
++
++        /// Nil while a holding has no price: a total without it would be wrong.
++        var marketValue: Double? {
++            guard (self.summary.n_no_px ?? 0) == 0, let value = self.summary.value else { return nil }
++            return value - (self.summary.sell_est ?? 0)
++        }
++        var profit: Double? { (self.summary.n_no_px ?? 0) == 0 ? self.summary.unreal_net : nil }
++        var profitWithDividends: Double? { self.profit.map { $0 + (self.summary.div ?? 0) } }
++    }
++
++    struct KD: Decodable {
++        struct Stats: Decodable { let n: Int?; let win: Double?; let pnl: Double? }
++        struct Stock: Decodable, Identifiable {
++            let code: String
++            let name: String
++            let n: Int
++            let win: Int
++            let pnl: Double
++            let open: Double?
++            var id: String { self.code }
++            var total: Double { self.pnl + (self.open ?? 0) }
++        }
++        struct Fund: Decodable {
++            struct Left: Decodable, Identifiable {
++                let code: String; let name: String; let n: Int; let amt: Double
++                var id: String { self.code }
++            }
++            let invested: Double
++            let avg_left: Double
++            let unheld_first: Double
++            let max_unit: Double
++            let n_pos: Int
++            let left: [Left]
++        }
++        struct Year: Decodable {
++            struct Month: Decodable, Identifiable {
++                let m: String
++                let pnl: Double
++                var id: String { self.m }
++            }
++            let year: String
++            let n: Int
++            let win: Int
++            let pnl: Double
++            let months: [Month]
++        }
++        struct Drift: Decodable, Identifiable {
++            let code: String
++            let name: String
++            let rule: String?
++            let dd: Double?
++            let mae: Double?
++            let held: Int
++            let max_days: Int?
++            let n: Int
++            let win: Double?
++            let bt_win: Double?
++            let flags: [String]
++            var id: String { self.code }
++        }
++        struct Plan: Decodable {
++            struct Backtest: Decodable { let n: Int?; let win: Double?; let avg: Double?; let worst: Double?; let mae: Double? }
++            struct Row: Decodable, Identifiable {
++                let code: String
++                let name: String
++                let state: String
++                let rule: String?
++                let half: Double?
++                let amount: Double?
++                let bt: Backtest?
++                var id: String { self.code }
++            }
++            let rows: [Row]
++            let levels: [Double]
++            let avg_w: [Double]?
++            let tp: Double?
++
++            /// One unit plus every later one, as on the host's page.
++            var maxUnits: Double {
++                self.levels.indices.reduce(1) { sum, i in
++                    let weight = self.avg_w.flatMap { i < $0.count ? $0[i] : nil } ?? 1
++                    return sum + (weight == 0 ? 1 : weight)
++                }
++            }
++        }
++
++        let enabled: Bool?
++        let stats: Stats?
++        let per: [Stock]
++        let fund: Fund?
++        let year: Year?
++        let drift: [Drift]?
++        let plan: Plan?
++
++        enum CodingKeys: String, CodingKey { case enabled, stats, per, fund, year, drift, plan }
++        init(from decoder: Decoder) throws {
++            let c = try decoder.container(keyedBy: CodingKeys.self)
++            self.enabled = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
++            self.stats = try? c.decodeIfPresent(Stats.self, forKey: .stats)
++            self.per = (try? c.decodeIfPresent([Stock].self, forKey: .per)) ?? []
++            self.fund = try? c.decodeIfPresent(Fund.self, forKey: .fund)
++            self.year = try? c.decodeIfPresent(Year.self, forKey: .year)
++            self.drift = try? c.decodeIfPresent([Drift].self, forKey: .drift)
++            self.plan = try? c.decodeIfPresent(Plan.self, forKey: .plan)
++        }
++    }
++
++    struct Notice: Codable, Equatable, Identifiable {
++        let id: Int64
++        let at: String
++        let text: String
++    }
++
++    struct Notices: Decodable { let items: [Notice] }
++
++    /// Which notices to announce. The first answer only marks where to start.
++    static func newNotices(_ items: [Notice], after last: Int64?) -> (announce: [Notice], last: Int64) {
++        let newest = items.map(\.id).max() ?? 0
++        guard let last else { return ([], newest) }
++        return (items.filter { $0.id > last }.sorted { $0.id < $1.id }, max(last, newest))
++    }
++
++    /// Every minute on weekdays from 8 to 24 in Taipei, when the host sends; otherwise every 15 minutes.
++    static func pollInterval(at date: Date) -> TimeInterval {
++        var calendar = Calendar(identifier: .gregorian)
++        calendar.timeZone = TimeZone(identifier: "Asia/Taipei")!
++        let parts = calendar.dateComponents([.weekday, .hour], from: date)
++        let isWeekday = (2...6).contains(parts.weekday!)
++        return isWeekday && parts.hour! >= 8 ? 60 : 900
++    }
++}
+diff --git a/SideStore/Features/Stocks/StockLedger.swift b/SideStore/Features/Stocks/StockLedger.swift
+deleted file mode 100644
+index 5b182d6a..00000000
+--- a/SideStore/Features/Stocks/StockLedger.swift
++++ /dev/null
+@@ -1,276 +0,0 @@
+-//
+-//  StockLedger.swift
+-//
+-//  Holdings, trades and the arithmetic behind them. Foundation only, so it can be tested without the app.
+-//  Average cost; fees and taxes are part of the cost and the proceeds.
+-//
+-
+-import Foundation
+-
+-enum Stocks {
+-    /// Saved as text, because JSON numbers go through Double and would change 21.35.
+-    @propertyWrapper
+-    struct Exact: Codable, Equatable {
+-        var wrappedValue: Decimal
+-
+-        init(wrappedValue: Decimal) { self.wrappedValue = wrappedValue }
+-
+-        init(from decoder: Decoder) throws {
+-            let container = try decoder.singleValueContainer()
+-            guard let value = Stocks.decimal(try container.decode(String.self)) else {
+-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "not a number")
+-            }
+-            self.wrappedValue = value
+-        }
+-
+-        func encode(to encoder: Encoder) throws {
+-            var container = encoder.singleValueContainer()
+-            try container.encode(NSDecimalNumber(decimal: self.wrappedValue).description(withLocale: Locale(identifier: "en_US_POSIX")))
+-        }
+-    }
+-
+-    @propertyWrapper
+-    struct ExactOptional: Codable, Equatable {
+-        var wrappedValue: Decimal?
+-
+-        init(wrappedValue: Decimal?) { self.wrappedValue = wrappedValue }
+-
+-        init(from decoder: Decoder) throws {
+-            let container = try decoder.singleValueContainer()
+-            self.wrappedValue = container.decodeNil() ? nil : try container.decode(Exact.self).wrappedValue
+-        }
+-
+-        func encode(to encoder: Encoder) throws {
+-            var container = encoder.singleValueContainer()
+-            if let value = self.wrappedValue { try container.encode(Exact(wrappedValue: value)) } else { try container.encodeNil() }
+-        }
+-    }
+-
+-    /// Accepts "1,234.5" but not "12abc", which Decimal(string:) would read as 12.
+-    static func decimal(_ text: String) -> Decimal? {
+-        let text = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "")
+-        guard text.range(of: #"^-?[0-9]+(\.[0-9]*)?$|^-?\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }
+-        return Decimal(string: text, locale: Locale(identifier: "en_US_POSIX"))
+-    }
+-
+-    static func floor(_ value: Decimal) -> Decimal {
+-        var value = value, result = Decimal()
+-        NSDecimalRound(&result, &value, 0, .down)
+-        return result
+-    }
+-
+-    enum Bucket: String, Codable, CaseIterable, Identifiable {
+-        case short, long
+-        var id: String { self.rawValue }
+-    }
+-
+-    /// Decides the tax on selling.
+-    enum Kind: String, Codable, CaseIterable, Identifiable {
+-        case stock, etf, taxFree
+-        var id: String { self.rawValue }
+-        var taxRate: Decimal {
+-            switch self {
+-            case .stock:   return Decimal(3) / 1000
+-            case .etf:     return Decimal(1) / 1000
+-            case .taxFree: return 0
+-            }
+-        }
+-    }
+-
+-    struct Fees: Codable, Equatable {
+-        /// 10 is the full fee, 2.8 is "2.8 折".
+-        @Exact var discount: Decimal = 10
+-        @Exact var minimum: Decimal = 20
+-
+-        static let rate = Decimal(1425) / 1_000_000
+-
+-        func fee(amount: Decimal) -> Decimal {
+-            guard amount > 0 else { return 0 }
+-            return max(Stocks.floor(amount * Self.rate * self.discount / 10), self.minimum)
+-        }
+-
+-        func tax(amount: Decimal, kind: Kind) -> Decimal {
+-            Stocks.floor(amount * kind.taxRate)
+-        }
+-    }
+-
+-    struct Trade: Codable, Equatable, Identifiable {
+-        enum Action: String, Codable, CaseIterable, Identifiable {
+-            case buy, sell
+-            /// Cash paid out.
+-            case dividend
+-            /// Shares received without paying: a stock dividend or a split.
+-            case bonus
+-            var id: String { self.rawValue }
+-        }
+-
+-        var id = UUID()
+-        var action: Action
+-        /// "2026-12-26": a calendar day, whatever the time zone.
+-        var day: String
+-        var shares = 0
+-        @Exact var price: Decimal = 0
+-        @Exact var fee: Decimal = 0
+-        @Exact var tax: Decimal = 0
+-        @Exact var cash: Decimal = 0
+-    }
+-
+-    struct Holding: Codable, Equatable, Identifiable {
+-        var id = UUID()
+-        var symbol: String
+-        var name: String
+-        var kind: Kind
+-        var bucket: Bucket
+-        @ExactOptional var buyBelow: Decimal? = nil
+-        @ExactOptional var sellAbove: Decimal? = nil
+-        @ExactOptional var lastPrice: Decimal? = nil
+-        var lastPriceDay: String?
+-        var trades: [Trade] = []
+-    }
+-
+-    struct Position: Equatable {
+-        var shares = 0
+-        /// Cost of the shares still held, buying fees included.
+-        var cost: Decimal = 0
+-        /// Result of the sales, after fees and taxes.
+-        var realized: Decimal = 0
+-        var dividends: Decimal = 0
+-
+-        var averageCost: Decimal? { self.shares > 0 ? self.cost / Decimal(self.shares) : nil }
+-    }
+-
+-    enum Signal: Equatable { case buy, sell }
+-
+-    enum LedgerError: LocalizedError, Equatable {
+-        case notEnoughShares(day: String)
+-        case invalidTrade
+-        case duplicate
+-        case unsupportedVersion
+-
+-        var errorDescription: String? {
+-            switch self {
+-            case .notEnoughShares(let day): return "\(day) 賣出的股數比當時持有的多，沒有儲存。"
+-            case .invalidTrade:             return "股數、價格或金額不正確，沒有儲存。"
+-            case .duplicate:                return "這個分類裡已經有同一檔股票。"
+-            case .unsupportedVersion:       return "這份備份來自較新的版本，無法讀取。"
+-            }
+-        }
+-    }
+-
+-    struct Ledger: Codable, Equatable {
+-        static let currentVersion = 1
+-
+-        var version = Ledger.currentVersion
+-        var fees = Fees()
+-        var holdings: [Holding] = []
+-
+-        func validate() throws {
+-            guard self.version <= Self.currentVersion else { throw LedgerError.unsupportedVersion }
+-            guard self.fees.discount >= 0, self.fees.discount <= 10, self.fees.minimum >= 0 else { throw LedgerError.invalidTrade }
+-            guard Set(self.holdings.map { $0.bucket.rawValue + $0.symbol }).count == self.holdings.count,
+-                  Set(self.holdings.map(\.id)).count == self.holdings.count else { throw LedgerError.duplicate }
+-            for holding in self.holdings { _ = try holding.position() }
+-        }
+-
+-        static func decode(_ data: Data) throws -> Ledger {
+-            let ledger = try JSONDecoder().decode(Ledger.self, from: data)
+-            try ledger.validate()
+-            return ledger
+-        }
+-    }
+-}
+-
+-extension Stocks.Trade {
+-    var isValid: Bool {
+-        guard self.day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+-              self.price >= 0, self.fee >= 0, self.tax >= 0, self.cash >= 0 else { return false }
+-        switch self.action {
+-        case .buy, .sell: return self.shares > 0 && self.price > 0
+-        case .bonus:      return self.shares > 0
+-        case .dividend:   return self.cash > 0
+-        }
+-    }
+-
+-    var amount: Decimal { self.price * Decimal(self.shares) }
+-}
+-
+-extension Stocks.Holding {
+-    /// By day; trades of one day keep the order in which they were entered.
+-    var sortedTrades: [Stocks.Trade] {
+-        self.trades.enumerated()
+-            .sorted { ($0.element.day, $0.offset) < ($1.element.day, $1.offset) }
+-            .map(\.element)
+-    }
+-
+-    func position() throws -> Stocks.Position {
+-        var position = Stocks.Position()
+-        for trade in self.sortedTrades {
+-            guard trade.isValid else { throw Stocks.LedgerError.invalidTrade }
+-            switch trade.action {
+-            case .buy:
+-                position.shares += trade.shares
+-                position.cost += trade.amount + trade.fee
+-            case .bonus:
+-                position.shares += trade.shares
+-            case .dividend:
+-                position.dividends += trade.cash
+-            case .sell:
+-                guard trade.shares <= position.shares else { throw Stocks.LedgerError.notEnoughShares(day: trade.day) }
+-                let cost = trade.shares == position.shares
+-                    ? position.cost
+-                    : position.cost * Decimal(trade.shares) / Decimal(position.shares)
+-                position.realized += trade.amount - trade.fee - trade.tax - cost
+-                position.shares -= trade.shares
+-                position.cost -= cost
+-            }
+-        }
+-        return position
+-    }
+-
+-    /// What selling everything at the last price would bring in.
+-    func marketValue(_ position: Stocks.Position, fees: Stocks.Fees) -> Decimal? {
+-        guard position.shares > 0, let price = self.lastPrice else { return nil }
+-        let amount = price * Decimal(position.shares)
+-        return amount - fees.fee(amount: amount) - fees.tax(amount: amount, kind: self.kind)
+-    }
+-
+-    func signal(_ position: Stocks.Position) -> Stocks.Signal? {
+-        guard let price = self.lastPrice else { return nil }
+-        if position.shares > 0, let sellAbove = self.sellAbove, price >= sellAbove { return .sell }
+-        if let buyBelow = self.buyBelow, price <= buyBelow { return .buy }
+-        return nil
+-    }
+-}
+-
+-extension Stocks {
+-    struct Summary: Equatable {
+-        var cost: Decimal = 0
+-        /// Cost of the holdings that have a price; the only fair base for `unrealized`.
+-        var pricedCost: Decimal = 0
+-        var marketValue: Decimal = 0
+-        var realized: Decimal = 0
+-        var dividends: Decimal = 0
+-        var withoutPrice = 0
+-
+-        var unrealized: Decimal { self.marketValue - self.pricedCost }
+-    }
+-}
+-
+-extension Stocks.Ledger {
+-    func summary(_ bucket: Stocks.Bucket?) -> Stocks.Summary {
+-        var summary = Stocks.Summary()
+-        for holding in self.holdings where bucket == nil || holding.bucket == bucket {
+-            guard let position = try? holding.position() else { continue }
+-            summary.cost += position.cost
+-            summary.realized += position.realized
+-            summary.dividends += position.dividends
+-            if let value = holding.marketValue(position, fees: self.fees) {
+-                summary.marketValue += value
+-                summary.pricedCost += position.cost
+-            } else if position.shares > 0 {
+-                summary.withoutPrice += 1
+-            }
+-        }
+-        return summary
+-    }
+-}
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+new file mode 100644
+index 00000000..15d35794
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -0,0 +1,275 @@
++//
++//  StocksKDScreen.swift
++//
++
++import Charts
++import SwiftUI
++
++@available(iOS 17.0, *)
++extension Stocks {
++    struct KDPage: View {
++        @ObservedObject var host: Host
++        @AppStorage("Features.stocks.goal") private var goal = 0.0
++        @AppStorage("Features.stocks.reserve") private var reserve = 0.0
++
++        var body: some View {
++            List {
++                StatusRows(host: self.host)
++                if let kd = self.host.portfolio?.kd {
++                    if let year = kd.year { self.yearSection(year, isEnabled: kd.enabled) }
++                    if let drift = kd.drift, !drift.isEmpty { self.driftSection(drift) }
++                    if let fund = kd.fund { self.fundSection(fund) }
++                    self.stocksSection(kd)
++                    if let plan = kd.plan, !plan.rows.isEmpty { self.planSection(plan) }
++                } else if self.host.portfolio != nil {
++                    Section { Text("主機沒有提供 KD 資料。").foregroundStyle(.secondary) }
++                }
++            }
++            .refreshable { await self.host.refresh() }
++        }
++
++        private func yearSection(_ year: KD.Year, isEnabled: Bool?) -> some View {
++            Section {
++                VStack(alignment: .leading, spacing: 4) {
++                    Text("已實現").font(.subheadline).foregroundStyle(.secondary)
++                    Text(Format.signed(year.pnl)).font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
++                        .foregroundStyle(Format.color(year.pnl))
++                    Text("賣出 \(year.n) 筆，賺 \(year.win) 筆").font(.footnote).foregroundStyle(.secondary)
++                }
++                .padding(.vertical, 4)
++                if self.goal > 0 {
++                    VStack(alignment: .leading, spacing: 6) {
++                        ProgressView(value: min(max(year.pnl / self.goal, 0), 1))
++                        Text("目標 \(Format.tenThousands(self.goal))，達成 \((year.pnl / self.goal).formatted(.percent.precision(.fractionLength(0))))")
++                            .font(.footnote).foregroundStyle(.secondary)
++                    }
++                }
++                if year.months.count > 1 {
++                    Chart(year.months) { month in
++                        BarMark(x: .value("月份", "\(Int(month.m.suffix(2)) ?? 0) 月"), y: .value("損益", month.pnl))
++                            .foregroundStyle(month.pnl >= 0 ? Color.red : Color.green)
++                    }
++                    .frame(height: 150)
++                }
++            } header: {
++                HStack {
++                    Text("\(year.year) 年")
++                    Spacer()
++                    if let isEnabled { Text(isEnabled ? "自動下單啟用中" : "自動下單已停用") }
++                }
++            } footer: {
++                Text("只算 KD 自動下單，已扣手續費和證交稅。")
++            }
++        }
++
++        private func driftSection(_ rows: [KD.Drift]) -> some View {
++            Section {
++                ForEach(rows) { row in
++                    VStack(alignment: .leading, spacing: 6) {
++                        HStack {
++                            Text(row.name).font(.headline)
++                            Text(row.code).font(.footnote).foregroundStyle(.secondary)
++                            Spacer()
++                            if !row.flags.isEmpty { Text("超出回測").font(.caption.bold()).foregroundStyle(.orange) }
++                        }
++                        HStack(alignment: .top) {
++                            self.compare("離首次買價", Format.percent(row.dd), "最深 \(Format.percent(row.mae))", isBad: row.flags.contains("deep"))
++                            self.compare("持有", "\(row.held) 天", "最久 \(row.max_days.map { "\($0) 天" } ?? "—")", isBad: row.flags.contains("long"))
++                            self.compare("勝率", row.n > 0 ? "\(Format.money(row.win))%" : "—", "回測 \(Format.money(row.bt_win))%", isBad: row.flags.contains("win"))
++                        }
++                    }
++                    .padding(.vertical, 2)
++                }
++            } header: {
++                Text("持有中・對照回測")
++            }
++        }
++
++        private func compare(_ title: String, _ value: String, _ reference: String, isBad: Bool) -> some View {
++            VStack(alignment: .leading, spacing: 1) {
++                Text(title).font(.caption).foregroundStyle(.secondary)
++                Text(value).font(.callout.bold().monospacedDigit()).foregroundStyle(isBad ? Color.orange : Color.primary)
++                Text(reference).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
++            }
++            .frame(maxWidth: .infinity, alignment: .leading)
++            .accessibilityElement(children: .combine)
++        }
++
++        private func fundSection(_ fund: KD.Fund) -> some View {
++            Section {
++                LabeledContent("已投入（\(fund.n_pos) 檔）", value: Format.tenThousands(fund.invested))
++                LabeledContent("持股攤滿還要", value: Format.tenThousands(fund.avg_left))
++                LabeledContent("未持有的各買一份", value: Format.tenThousands(fund.unheld_first))
++                if self.reserve > 0 {
++                    let free = self.reserve - fund.invested
++                    LabeledContent("準備金還剩") {
++                        Text(Format.tenThousands(free)).foregroundStyle(free < fund.max_unit ? Color.orange : Color.secondary)
++                    }
++                    if free < fund.max_unit {
++                        Text("不夠買下一份（最大一份 \(Format.tenThousands(fund.max_unit))）。").font(.footnote).foregroundStyle(.orange)
++                    } else if free < fund.avg_left {
++                        Text("持股都攤滿的話，還差 \(Format.tenThousands(fund.avg_left - free))。").font(.footnote).foregroundStyle(.orange)
++                    }
++                }
++            } header: {
++                Text("資金")
++            } footer: {
++                if self.reserve == 0 { Text("在設定填入準備金，就會算出還剩多少可以買。") }
++            }
++        }
++
++        private func stocksSection(_ kd: KD) -> some View {
++            Section {
++                if kd.per.isEmpty { Text("還沒有自動買賣紀錄").foregroundStyle(.secondary) }
++                ForEach(kd.per.sorted { $0.total > $1.total }) { stock in
++                    HStack {
++                        VStack(alignment: .leading, spacing: 2) {
++                            Text(stock.name).font(.headline)
++                            Text("\(stock.code)・平倉 \(stock.n) 筆，賺 \(stock.win) 筆").font(.footnote).foregroundStyle(.secondary)
++                        }
++                        Spacer()
++                        VStack(alignment: .trailing, spacing: 2) {
++                            Text(Format.signed(stock.total)).font(.callout.bold().monospacedDigit()).foregroundStyle(Format.color(stock.total))
++                            if let open = stock.open { Text("持有中 \(Format.signed(open))").font(.footnote.monospacedDigit()).foregroundStyle(.secondary) }
++                        }
++                    }
++                }
++            } header: {
++                Text("各檔累積損益")
++            }
++        }
++
++        private func planSection(_ plan: KD.Plan) -> some View {
++            Section {
++                DisclosureGroup("各檔策略與回測（\(plan.rows.count) 檔）") {
++                    ForEach(plan.rows) { row in
++                        VStack(alignment: .leading, spacing: 3) {
++                            HStack {
++                                Text(row.name).font(.subheadline.bold())
++                                Text(row.code).font(.footnote).foregroundStyle(.secondary)
++                                Spacer()
++                                Text(row.state == "auto" ? "每份 \(Format.tenThousands(row.amount ?? 0))" : "只提醒").font(.footnote)
++                            }
++                            Text(self.rule(row, plan)).font(.footnote).foregroundStyle(.secondary)
++                            if let test = row.bt, let n = test.n, n > 0 {
++                                Text("回測 \(n) 次・勝率 \(Format.money(test.win))%・平均 \(Format.percent(test.avg))・最差 \(Format.percent(test.worst))")
++                                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                            }
++                        }
++                    }
++                }
++            } footer: {
++                Text("攤平後每檔最多 \(plan.maxUnits.formatted()) 份。回測數字由主機計算，不代表未來結果。")
++            }
++        }
++
++        private func rule(_ row: KD.Plan.Row, _ plan: KD.Plan) -> String {
++            let exit = row.rule == "kd_tp" ? "賺 \((plan.tp ?? 4).formatted())% 賣" : "抱到死叉"
++            guard let half = row.half, half > 0 else { return exit }
++            return exit + "，漲 \(half.formatted())% 先賣一半"
++        }
++    }
++
++    struct NoticesPage: View {
++        @ObservedObject var host: Host
++        @State private var isAllowed = true
++
++        var body: some View {
++            List {
++                if !self.isAllowed {
++                    Section { Label("通知沒有開啟。請到「設定 → 通知 → 隨身匣」允許。", systemImage: "bell.slash").foregroundStyle(.orange) }
++                }
++                if let error = self.host.noticeError {
++                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
++                }
++                Section {
++                    if self.host.notices.isEmpty { Text("還沒有通知").foregroundStyle(.secondary) }
++                    ForEach(self.host.notices) { notice in
++                        VStack(alignment: .leading, spacing: 4) {
++                            Text(notice.at).font(.footnote).foregroundStyle(.secondary)
++                            Text(notice.text).font(.subheadline).textSelection(.enabled)
++                        }
++                        .padding(.vertical, 2)
++                    }
++                } footer: {
++                    Text("App 留在背景時，大約每分鐘檢查一次並跳通知。把 App 滑掉、手機重開機，或 iOS 收回資源後就會停止，要再打開 App。重要通知請保留 LINE。")
++                }
++                Section {
++                    Button("傳一則測試通知") { Task { await Host.notify(id: "stocks-test", body: "看到這則，表示通知可以用。") } }
++                }
++            }
++            .refreshable { await self.host.checkNotices() }
++            .task {
++                let settings = await UNUserNotificationCenter.current().notificationSettings()
++                self.isAllowed = settings.authorizationStatus != .denied
++                await self.host.checkNotices()
++            }
++        }
++    }
++
++    struct SettingsView: View {
++        @ObservedObject var host: Host
++        @Environment(\.dismiss) private var dismiss
++        @AppStorage("Features.stocks.goal") private var goal = 0.0
++        @AppStorage("Features.stocks.reserve") private var reserve = 0.0
++        @State private var text = ""
++        @State private var problem: String?
++        @State private var isRemoving = false
++
++        var body: some View {
++            NavigationStack {
++                Form {
++                    Section {
++                        SecureField("https://…?token=…", text: self.$text)
++                            .textContentType(.none).autocorrectionDisabled().textInputAutocapitalization(.never)
++                        PasteButton(payloadType: String.self) { items in
++                            Task { @MainActor in self.text = items.first ?? "" }
++                        }
++                        Button("儲存網址") { self.save() }.disabled(self.text.isEmpty)
++                        if let problem = self.problem { Text(problem).foregroundStyle(.orange) }
++                    } header: {
++                        Text(self.host.address == nil ? "主機網址" : "更換主機網址")
++                    } footer: {
++                        Text("貼上完整網址，包含 token。主機重新啟動後網址可能會變，到時再貼一次。網址只存在這支手機的鑰匙圈。")
++                    }
++                    if let address = self.host.address {
++                        Section {
++                            LabeledContent("目前主機", value: address.base.replacingOccurrences(of: "https://", with: ""))
++                            Button("移除主機", role: .destructive) { self.isRemoving = true }
++                        }
++                    }
++                    Section {
++                        LabeledContent("今年目標") { TextField("0", value: self.$goal, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
++                        LabeledContent("準備金") { TextField("0", value: self.$reserve, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
++                    } header: {
++                        Text("KD")
++                    } footer: {
++                        Text("單位是元，填 0 就不顯示。只存在這支手機，不會傳給主機。")
++                    }
++                }
++                .navigationTitle("台股設定")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++                .confirmationDialog("移除主機？", isPresented: self.$isRemoving, titleVisibility: .visible) {
++                    Button("移除", role: .destructive) { _ = self.host.setAddress(nil) }
++                } message: {
++                    Text("只會刪除手機裡的網址，主機不受影響。")
++                }
++            }
++        }
++
++        private func save() {
++            guard let address = Address(self.text) else {
++                self.problem = "請貼上 https 開頭、含有 token 的完整網址。"
++                return
++            }
++            guard self.host.setAddress(address) else {
++                self.problem = "無法存進鑰匙圈，請再試一次。"
++                return
++            }
++            self.text = ""
++            self.problem = nil
++            self.dismiss()
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksModel.swift b/SideStore/Features/Stocks/StocksModel.swift
+deleted file mode 100644
+index fd4c2598..00000000
+--- a/SideStore/Features/Stocks/StocksModel.swift
++++ /dev/null
+@@ -1,155 +0,0 @@
+-//
+-//  StocksModel.swift
+-//
+-//  Every change is checked and saved before it is shown.
+-//
+-
+-import SwiftUI
+-
+-extension Stocks {
+-    /// SideStore has a `Button` of its own.
+-    typealias Button = SwiftUI.Button
+-
+-    @MainActor
+-    static func makeView() -> AnyView {
+-        if #available(iOS 17.0, *) { return AnyView(StocksScreen()) }
+-        return AnyView(Text("台股記帳需要 iOS 17 以上。").padding())
+-    }
+-
+-    @MainActor
+-    final class Model: ObservableObject {
+-        @Published private(set) var ledger = Ledger()
+-        @Published var alert: String?
+-        /// The saved file exists but could not be read. Saving now would overwrite it.
+-        @Published private(set) var isLocked = false
+-
+-        private static let file = "ledger"
+-        private let store = FeatureStore(id: "stocks")
+-
+-        init() { self.load() }
+-
+-        func load() {
+-            do {
+-                if let ledger = try self.store.load(Ledger.self, from: Self.file) {
+-                    guard ledger.version <= Ledger.currentVersion else {
+-                        self.isLocked = true
+-                        throw LedgerError.unsupportedVersion
+-                    }
+-                    self.ledger = ledger
+-                }
+-                self.isLocked = false
+-            } catch let error as FeatureStore.StoreError {
+-                self.isLocked = false
+-                self.alert = error.localizedDescription + "\n目前從空白帳本開始，可以用備份檔還原。"
+-            } catch {
+-                self.isLocked = true
+-                self.alert = "帳本暫時無法讀取，為了避免覆蓋資料，先不能修改。\n\n\(error.localizedDescription)"
+-            }
+-        }
+-
+-        @discardableResult
+-        func change(_ body: (inout Ledger) throws -> Void) -> Bool {
+-            guard !self.isLocked else {
+-                self.alert = "帳本還沒讀取成功，不能修改。"
+-                return false
+-            }
+-            do {
+-                var ledger = self.ledger
+-                try body(&ledger)
+-                try ledger.validate()
+-                try self.store.save(ledger, to: Self.file)
+-                self.ledger = ledger
+-                return true
+-            } catch {
+-                self.alert = error.localizedDescription
+-                return false
+-            }
+-        }
+-
+-        @discardableResult
+-        func change(_ id: Holding.ID, _ body: (inout Holding) throws -> Void) -> Bool {
+-            self.change { ledger in
+-                guard let index = ledger.holdings.firstIndex(where: { $0.id == id }) else { return }
+-                try body(&ledger.holdings[index])
+-            }
+-        }
+-
+-        func holding(_ id: Holding.ID) -> Holding? { self.ledger.holdings.first { $0.id == id } }
+-
+-        // MARK: Backup
+-
+-        func backupFile() -> URL? {
+-            do {
+-                let encoder = JSONEncoder()
+-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("台股帳本備份-\(Self.today()).json")
+-                try encoder.encode(self.ledger).write(to: url, options: .atomic)
+-                return url
+-            } catch {
+-                self.alert = error.localizedDescription
+-                return nil
+-            }
+-        }
+-
+-        func readBackup(_ result: Result<URL, Error>) -> Ledger? {
+-            do {
+-                let url = try result.get()
+-                let scoped = url.startAccessingSecurityScopedResource()
+-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+-                return try Ledger.decode(Data(contentsOf: url))
+-            } catch let error as LedgerError {
+-                self.alert = error.localizedDescription
+-            } catch {
+-                self.alert = "這不是台股帳本的備份檔，或檔案已損壞。"
+-            }
+-            return nil
+-        }
+-
+-        func restore(_ backup: Ledger) {
+-            self.change { ledger in
+-                // Kept until the next restore.
+-                try self.store.save(ledger, to: "ledger-before-restore")
+-                ledger = backup
+-            }
+-        }
+-
+-        // MARK: Days
+-
+-        private static let formatter: DateFormatter = {
+-            let formatter = DateFormatter()
+-            formatter.locale = Locale(identifier: "en_US_POSIX")
+-            formatter.calendar = Calendar(identifier: .gregorian)
+-            formatter.dateFormat = "yyyy-MM-dd"
+-            return formatter
+-        }()
+-
+-        static func today() -> String { self.formatter.string(from: Date()) }
+-        static func day(_ date: Date) -> String { self.formatter.string(from: date) }
+-        static func date(_ day: String) -> Date { self.formatter.date(from: day) ?? Date() }
+-    }
+-}
+-
+-extension Stocks.Bucket {
+-    var title: String { self == .short ? "短線價差" : "長期存股" }
+-}
+-
+-extension Stocks.Kind {
+-    var title: String {
+-        switch self {
+-        case .stock:   return "股票（稅 0.3%）"
+-        case .etf:     return "ETF（稅 0.1%）"
+-        case .taxFree: return "免稅"
+-        }
+-    }
+-}
+-
+-extension Stocks.Trade.Action {
+-    var title: String {
+-        switch self {
+-        case .buy:      return "買進"
+-        case .sell:     return "賣出"
+-        case .dividend: return "現金股利"
+-        case .bonus:    return "配股／分割"
+-        }
+-    }
+-}
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 17542a02..5e584b30 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -3,254 +3,297 @@
+ //
+ 
+ import SwiftUI
+-import UniformTypeIdentifiers
+ 
+ @available(iOS 17.0, *)
+ extension Stocks {
+     enum Format {
+-        static func money(_ value: Decimal) -> String {
+-            value.formatted(.number.precision(.fractionLength(0)).grouping(.automatic))
++        static func money(_ value: Double?) -> String {
++            value.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—"
+         }
+-        static func signed(_ value: Decimal) -> String {
+-            value.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
++        static func signed(_ value: Double?) -> String {
++            value.map { $0.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false))) } ?? "—"
+         }
+-        static func price(_ value: Decimal) -> String {
+-            value.formatted(.number.precision(.fractionLength(0...2)))
++        static func price(_ value: Double?) -> String {
++            value.map { $0.formatted(.number.precision(.fractionLength(0...2))) } ?? "—"
+         }
+-        static func percent(_ value: Decimal, of base: Decimal) -> String {
+-            guard base > 0 else { return "" }
+-            return (value / base).formatted(.percent.precision(.fractionLength(2)).sign(strategy: .always(includingZero: false)))
++        static func percent(_ value: Double?, digits: Int = 1) -> String {
++            value.map { ($0 / 100).formatted(.percent.precision(.fractionLength(digits)).sign(strategy: .always(includingZero: false))) } ?? "—"
+         }
+-        static func shares(_ shares: Int) -> String {
+-            let lots = shares / 1000, rest = shares % 1000
+-            if lots == 0 { return "\(rest) 股" }
+-            return rest == 0 ? "\(lots) 張" : "\(lots) 張 \(rest) 股"
++        static func ratio(_ value: Double?, of base: Double?) -> String {
++            guard let value, let base, base > 0 else { return "" }
++            return Self.percent(value / base * 100, digits: 2)
++        }
++        static func tenThousands(_ value: Double) -> String {
++            (value / 10_000).formatted(.number.precision(.fractionLength(0...1))) + " 萬"
+         }
+         /// Red for a gain and green for a loss, as in Taiwan.
+-        static func color(_ value: Decimal) -> Color { value > 0 ? .red : (value < 0 ? .green : .secondary) }
+-        static func text(_ value: Decimal?) -> String { value.map { NSDecimalNumber(decimal: $0).stringValue } ?? "" }
++        static func color(_ value: Double?) -> Color {
++            guard let value, value != 0 else { return .secondary }
++            return value > 0 ? .red : .green
++        }
+     }
+ 
+     struct StocksScreen: View {
+-        private enum Sheet: Identifiable {
+-            case add, settings, holding(UUID)
+-            var id: String {
+-                switch self {
+-                case .add: return "add"
+-                case .settings: return "settings"
+-                case .holding(let id): return id.uuidString
++        private enum Page: String, CaseIterable, Identifiable {
++            case assets = "資產", kd = "KD", notices = "通知"
++            var id: Self { self }
++        }
++
++        @ObservedObject private var host = Host.shared
++        @State private var page = Page.assets
++        @State private var isShowingSettings = false
++
++        var body: some View {
++            Group {
++                if self.host.address == nil {
++                    ContentUnavailableView {
++                        Label("連接你的主機", systemImage: "server.rack")
++                    } description: {
++                        Text("貼上監控網站的網址，就能在這裡看資產、KD 和通知。計算和下單都在主機上進行。")
++                    } actions: {
++                        Button("設定網址") { self.isShowingSettings = true }.buttonStyle(.borderedProminent)
++                    }
++                } else {
++                    VStack(spacing: 0) {
++                        HStack(spacing: 12) {
++                            Picker("頁面", selection: self.$page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
++                                .pickerStyle(.segmented)
++                            Button { self.isShowingSettings = true } label: { Image(systemName: "gearshape") }
++                                .accessibilityLabel("設定")
++                        }
++                        .padding(.horizontal).padding(.vertical, 8)
++                        switch self.page {
++                        case .assets:  AssetsPage(host: self.host)
++                        case .kd:      KDPage(host: self.host)
++                        case .notices: NoticesPage(host: self.host)
++                        }
++                    }
++                    .background(Color(uiColor: .systemGroupedBackground))
+                 }
+             }
++            .sheet(isPresented: self.$isShowingSettings) { SettingsView(host: self.host) }
++            .task(id: self.host.address?.text) { await self.keepFresh() }
++        }
++
++        /// Every 10 seconds while the market is open, like the host's page.
++        private func keepFresh() async {
++            guard self.host.address != nil else { return }
++            while !Task.isCancelled {
++                if UIApplication.shared.applicationState == .active { await self.host.refresh() }
++                let pause: UInt64 = self.host.portfolio?.isTrading == true ? 10 : 60
++                try? await Task.sleep(nanoseconds: pause * 1_000_000_000)
++            }
+         }
++    }
+ 
+-        @StateObject private var model = Model()
+-        @State private var bucket: Bucket?
+-        @State private var sheet: Sheet?
++    /// Shows the last error above whatever could still be loaded.
++    struct StatusRows: View {
++        @ObservedObject var host: Host
++
++        var body: some View {
++            if let error = self.host.error {
++                Section { Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) }
++            } else if self.host.portfolio == nil {
++                Section { HStack(spacing: 10) { ProgressView(); Text("讀取中…").foregroundStyle(.secondary) } }
++            }
++        }
++    }
++
++    struct AssetsPage: View {
++        private enum Order: String, CaseIterable, Identifiable {
++            case value = "市值", profit = "損益金額", ratio = "報酬率"
++            var id: Self { self }
++        }
++
++        @ObservedObject var host: Host
++        @AppStorage("Features.stocks.order") private var order = Order.value
++        @State private var selected: Portfolio.Row?
+ 
+         var body: some View {
+             List {
+-                Section {
+-                    Picker("分類", selection: self.$bucket) {
+-                        Text("全部").tag(Bucket?.none)
+-                        ForEach(Bucket.allCases) { Text($0.title).tag(Bucket?.some($0)) }
++                StatusRows(host: self.host)
++                if let portfolio = self.host.portfolio {
++                    Section { SummaryCard(portfolio: portfolio) } footer: { Text(self.footer(portfolio)) }
++                    self.warnings(portfolio)
++                    Section {
++                        if portfolio.rows.isEmpty { Text("主機上目前沒有持股。").foregroundStyle(.secondary) }
++                        ForEach(self.sorted(portfolio.rows)) { row in
++                            Button { self.selected = row } label: { HoldingRow(row: row).contentShape(Rectangle()) }
++                                .buttonStyle(.plain)
++                        }
++                    } header: {
++                        HStack {
++                            Text("持股 \(portfolio.rows.count) 檔")
++                            Spacer()
++                            Menu {
++                                Picker("排序", selection: self.$order) { ForEach(Order.allCases) { Text($0.rawValue).tag($0) } }
++                            } label: {
++                                Label(self.order.rawValue, systemImage: "arrow.up.arrow.down").font(.footnote)
++                            }
++                        }
+                     }
+-                    .pickerStyle(.segmented)
+-                    SummaryRows(summary: self.model.ledger.summary(self.bucket))
+                 }
++            }
++            .refreshable { await self.host.refresh() }
++            .sheet(item: self.$selected) { HoldingDetail(row: $0) }
++        }
++
++        @ViewBuilder private func warnings(_ portfolio: Portfolio) -> some View {
++            let rows = portfolio.rows.filter { !$0.alerts.isEmpty }
++            let risks = portfolio.risks ?? []
++            if !rows.isEmpty || !risks.isEmpty {
+                 Section {
+-                    ForEach(self.holdings) { holding in
+-                        Button { self.sheet = .holding(holding.id) } label: {
+-                            HoldingRow(holding: holding, fees: self.model.ledger.fees)
++                    DisclosureGroup {
++                        ForEach(risks, id: \.self) { Text($0).font(.subheadline) }
++                        ForEach(rows) { row in
++                            VStack(alignment: .leading, spacing: 2) {
++                                Text("\(row.name) \(row.code)").font(.subheadline.bold())
++                                ForEach(row.alerts, id: \.self) { Text($0).font(.subheadline).foregroundStyle(.secondary) }
++                            }
+                         }
++                    } label: {
++                        Label("\(risks.count + rows.count) 項要留意", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                     }
+-                    Button { self.sheet = .add } label: { Label("新增股票", systemImage: "plus") }
+-                } header: {
+-                    Text("持股與觀察")
+-                } footer: {
+-                    Text("現價需要自己輸入，還沒有自動報價。市值已扣除賣出的手續費和稅，僅供參考。")
+-                }
+-                Section {
+-                    Button { self.sheet = .settings } label: { Label("手續費與備份", systemImage: "gearshape") }
+                 }
+             }
+-            .disabled(self.model.isLocked)
+-            .overlay(alignment: .bottom) {
+-                if self.model.isLocked {
+-                    Button("重新讀取帳本") { self.model.load() }.buttonStyle(.borderedProminent).padding()
+-                }
+-            }
+-            .sheet(item: self.$sheet) { sheet in
+-                switch sheet {
+-                case .add: HoldingEditor(model: self.model, holding: nil, bucket: self.bucket ?? .short)
+-                case .settings: SettingsView(model: self.model)
+-                case .holding(let id): HoldingScreen(model: self.model, id: id)
+-                }
+-            }
+-            .modifier(AlertModifier(model: self.model, isActive: self.sheet == nil))
+         }
+ 
+-        private var holdings: [Holding] {
+-            self.model.ledger.holdings
+-                .filter { self.bucket == nil || $0.bucket == self.bucket }
+-                .sorted { ($0.bucket == .short ? 0 : 1, $0.symbol) < ($1.bucket == .short ? 0 : 1, $1.symbol) }
++        private func footer(_ portfolio: Portfolio) -> String {
++            var parts = [String]()
++            if let quote = portfolio.quote {
++                parts.append("報價 \(quote.data_time ?? "—")（\(quote.phase ?? "")）")
++                if portfolio.isTrading, let age = quote.age_sec, age > 120 { parts.append("⚠️ 報價已經 \(age / 60) 分鐘沒更新") }
++            }
++            if let missing = portfolio.summary.n_no_px, missing > 0 { parts.append("有 \(missing) 檔沒有報價，先不顯示總計") }
++            if let sync = portfolio.sync?.msg { parts.append("永豐庫存：\(sync)" + (portfolio.sync?.at.map { "（\($0)）" } ?? "")) }
++            parts.append("市值和損益已扣除賣出的手續費與稅。")
++            return parts.joined(separator: "\n")
+         }
+-    }
+-
+-    struct AlertModifier: ViewModifier {
+-        @ObservedObject var model: Model
+-        let isActive: Bool
+ 
+-        func body(content: Content) -> some View {
+-            content.alert("提示", isPresented: Binding(get: { self.isActive && self.model.alert != nil },
+-                                                      set: { if !$0 { self.model.alert = nil } })) {
+-                Button("好", role: .cancel) {}
+-            } message: {
+-                Text(self.model.alert ?? "")
++        private func sorted(_ rows: [Portfolio.Row]) -> [Portfolio.Row] {
++            func key(_ row: Portfolio.Row) -> Double {
++                switch self.order {
++                case .value:  return row.value ?? -.infinity
++                case .profit: return row.profit ?? -.infinity
++                case .ratio:  return row.profit.map { row.cost > 0 ? $0 / row.cost : -.infinity } ?? -.infinity
++                }
+             }
++            return rows.sorted { key($0) > key($1) }
+         }
+     }
+ 
+-    struct SummaryRows: View {
+-        let summary: Summary
++    struct SummaryCard: View {
++        let portfolio: Portfolio
+ 
+         var body: some View {
+-            LabeledContent("持有成本", value: Format.money(self.summary.cost))
+-            LabeledContent("預估市值", value: Format.money(self.summary.marketValue))
+-            self.result("未實現損益", self.summary.unrealized, base: self.summary.pricedCost)
+-            self.result("已實現損益", self.summary.realized, base: 0)
+-            LabeledContent("現金股利", value: Format.money(self.summary.dividends))
+-            if self.summary.withoutPrice > 0 {
+-                Text("有 \(self.summary.withoutPrice) 檔還沒輸入現價，沒有算進市值和未實現損益。")
+-                    .font(.footnote).foregroundStyle(.orange)
++            VStack(alignment: .leading, spacing: 14) {
++                VStack(alignment: .leading, spacing: 2) {
++                    Text("總市值").font(.subheadline).foregroundStyle(.secondary)
++                    Text(Format.money(self.portfolio.marketValue))
++                        .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
++                        .minimumScaleFactor(0.6).lineLimit(1)
++                }
++                HStack(alignment: .top) {
++                    self.item("未含息損益", self.portfolio.profit)
++                    self.item("含息損益", self.portfolio.profitWithDividends)
++                }
++                Divider()
++                LabeledContent("總成本", value: Format.money(self.portfolio.summary.invested)).font(.subheadline)
+             }
++            .padding(.vertical, 6)
+         }
+ 
+-        private func result(_ title: String, _ value: Decimal, base: Decimal) -> some View {
+-            LabeledContent(title) {
+-                Text("\(Format.signed(value)) \(Format.percent(value, of: base))").foregroundStyle(Format.color(value))
++        private func item(_ title: String, _ value: Double?) -> some View {
++            VStack(alignment: .leading, spacing: 2) {
++                Text(title).font(.footnote).foregroundStyle(.secondary)
++                Text(Format.signed(value)).font(.title3.bold().monospacedDigit()).minimumScaleFactor(0.7).lineLimit(1)
++                Text(Format.ratio(value, of: self.portfolio.summary.invested)).font(.footnote.monospacedDigit())
+             }
++            .foregroundStyle(Format.color(value))
++            .frame(maxWidth: .infinity, alignment: .leading)
++            .accessibilityElement(children: .combine)
+         }
+     }
+ 
+     struct HoldingRow: View {
+-        let holding: Holding
+-        let fees: Fees
++        let row: Portfolio.Row
+ 
+         var body: some View {
+-            let position = (try? self.holding.position()) ?? Position()
+-            VStack(alignment: .leading, spacing: 4) {
+-                HStack {
+-                    Text("\(self.holding.name) \(self.holding.symbol)").font(.headline).foregroundStyle(Color.primary)
+-                    Text(self.holding.bucket == .short ? "短" : "長")
+-                        .font(.caption2).foregroundStyle(.secondary)
+-                        .padding(.horizontal, 6).padding(.vertical, 2)
+-                        .background(.quaternary, in: Capsule())
+-                    Spacer()
+-                    switch self.holding.signal(position) {
+-                    case .buy:  Text("到買進價").font(.caption.bold()).foregroundStyle(.blue)
+-                    case .sell: Text("到賣出價").font(.caption.bold()).foregroundStyle(.orange)
+-                    case nil:   EmptyView()
++            HStack(spacing: 10) {
++                VStack(alignment: .leading, spacing: 3) {
++                    HStack(spacing: 5) {
++                        Text(self.row.name).font(.headline).foregroundStyle(Color.primary).lineLimit(1)
++                        if !self.row.alerts.isEmpty {
++                            Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).accessibilityLabel("有警訊")
++                        }
+                     }
++                    Text("\(self.row.code)・\(Format.money(self.row.shares)) 股").font(.footnote).foregroundStyle(.secondary)
+                 }
+-                HStack {
+-                    if let average = position.averageCost {
+-                        Text("\(Format.shares(position.shares))・均價 \(Format.price(average))")
+-                    } else {
+-                        Text("未持有")
+-                    }
+-                    Spacer()
+-                    if let price = self.holding.lastPrice { Text("現價 \(Format.price(price))") }
++                Spacer()
++                VStack(alignment: .trailing, spacing: 3) {
++                    Text(Format.price(self.row.price)).font(.callout.monospacedDigit()).foregroundStyle(Color.primary)
++                    Text("均 \(Format.price(self.row.avg))").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                 }
+-                .font(.subheadline).foregroundStyle(.secondary)
+-                if let value = self.holding.marketValue(position, fees: self.fees) {
+-                    let profit = value - position.cost
+-                    Text("\(Format.signed(profit)) \(Format.percent(profit, of: position.cost))")
+-                        .font(.subheadline.monospacedDigit()).foregroundStyle(Format.color(profit))
++                VStack(alignment: .trailing, spacing: 3) {
++                    Text(Format.signed(self.row.profit)).font(.callout.bold().monospacedDigit())
++                    Text(Format.ratio(self.row.profit, of: self.row.cost)).font(.footnote.monospacedDigit())
+                 }
++                .foregroundStyle(Format.color(self.row.profit))
++                .frame(minWidth: 84, alignment: .trailing)
+             }
+             .padding(.vertical, 2)
+         }
+     }
+ 
+-    struct SettingsView: View {
+-        @ObservedObject var model: Model
++    struct HoldingDetail: View {
++        let row: Portfolio.Row
+         @Environment(\.dismiss) private var dismiss
+-        @State private var discount = ""
+-        @State private var minimum = ""
+-        @State private var backup: URL?
+-        @State private var isImporting = false
+-        @State private var pending: Ledger?
+ 
+         var body: some View {
+             NavigationStack {
+-                Form {
+-                    Section {
+-                        NumberField(title: "手續費折數", text: self.$discount)
+-                        NumberField(title: "最低手續費", text: self.$minimum)
+-                    } header: {
+-                        Text("手續費")
+-                    } footer: {
+-                        Text("公定費率 0.1425%。2.8 折請填 2.8，不打折填 10。零股低消較低時，可在每筆交易直接修改。已儲存的交易不會重算。")
++                List {
++                    if !self.row.alerts.isEmpty {
++                        Section("要留意") {
++                            ForEach(self.row.alerts, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
++                        }
+                     }
+-                    Section {
+-                        if let backup = self.backup {
+-                            ShareLink(item: backup) { Label("匯出備份", systemImage: "square.and.arrow.up") }
++                    Section("損益") {
++                        self.result("未含息", self.row.profit)
++                        self.result("含息", self.row.profitWithDividends)
++                        LabeledContent("已領股息", value: Format.money(self.row.div))
++                    }
++                    Section("部位") {
++                        LabeledContent("現價", value: Format.price(self.row.price))
++                        if self.row.px_src == "close", let day = self.row.px_date { LabeledContent("報價日期", value: "\(day) 收盤") }
++                        LabeledContent("股數", value: Format.money(self.row.shares))
++                        LabeledContent("均價", value: Format.price(self.row.avg))
++                        LabeledContent("成本", value: Format.money(self.row.cost))
++                        LabeledContent("市值（未扣稅費）", value: Format.money(self.row.value))
++                        if let weight = self.row.weight { LabeledContent("占總市值", value: "\(weight.formatted())%") }
++                    }
++                    Section("走勢") {
++                        LabeledContent("月線（20 日）", value: Format.price(self.row.ma20))
++                        LabeledContent("季線（60 日）", value: Format.price(self.row.ma60))
++                        LabeledContent("離季線", value: Format.percent(self.row.vs_ma60))
++                        LabeledContent("近 20 日漲跌", value: Format.percent(self.row.chg20))
++                    }
++                    if let yield = self.row.yv {
++                        Section("評價") {
++                            if let dy = yield.dy { LabeledContent("殖利率", value: "\(dy.formatted(.number.precision(.fractionLength(0...2))))%") }
++                            if let pe = yield.pe { LabeledContent("本益比", value: "\(pe.formatted(.number.precision(.fractionLength(0...1)))) 倍") }
++                            if let rank = yield.pe_pct { LabeledContent("本益比 5 年位置", value: "第 \(rank.formatted(.number.precision(.fractionLength(0)))) 百分位") }
+                         }
+-                        Button { self.isImporting = true } label: { Label("從備份還原", systemImage: "square.and.arrow.down") }
+-                    } header: {
+-                        Text("備份")
+-                    } footer: {
+-                        Text("帳本只存在這支手機，刪除 App 就會一起消失。備份檔含有持股資料，請存在私人位置。")
+                     }
+                 }
+-                .navigationTitle("手續費與備份")
++                .navigationTitle("\(self.row.name) \(self.row.code)")
+                 .navigationBarTitleDisplayMode(.inline)
+-                .toolbar {
+-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { self.dismiss() } }
+-                    ToolbarItem(placement: .confirmationAction) { Button("儲存") { self.save() } }
+-                }
+-                .onAppear { self.reload() }
+-                .fileImporter(isPresented: self.$isImporting, allowedContentTypes: [.json]) { self.pending = self.model.readBackup($0) }
+-                .confirmationDialog("用備份取代目前的帳本？", isPresented: Binding(get: { self.pending != nil }, set: { if !$0 { self.pending = nil } }),
+-                                    titleVisibility: .visible, presenting: self.pending) { ledger in
+-                    Button("取代（\(ledger.holdings.count) 檔）", role: .destructive) {
+-                        self.model.restore(ledger)
+-                        self.reload()
+-                    }
+-                } message: { _ in
+-                    Text("目前的帳本會整份被取代。")
+-                }
+-                .modifier(AlertModifier(model: self.model, isActive: true))
+-            }
+-        }
+-
+-        private func reload() {
+-            self.discount = Format.text(self.model.ledger.fees.discount)
+-            self.minimum = Format.text(self.model.ledger.fees.minimum)
+-            self.backup = self.model.backupFile()
+-        }
+-
+-        private func save() {
+-            guard let discount = Stocks.decimal(self.discount), let minimum = Stocks.decimal(self.minimum),
+-                  discount >= 0, discount <= 10, minimum >= 0 else {
+-                self.model.alert = "折數請填 0 到 10，最低手續費請填 0 以上的數字。"
+-                return
++                .toolbar { Button("完成") { self.dismiss() } }
+             }
+-            if self.model.change({ $0.fees = Fees(discount: discount, minimum: minimum) }) { self.dismiss() }
+         }
+-    }
+-
+-    struct NumberField: View {
+-        let title: String
+-        @Binding var text: String
+-        var prompt = ""
+-        var isWhole = false
+ 
+-        var body: some View {
+-            LabeledContent(self.title) {
+-                TextField(self.title, text: self.$text, prompt: Text(self.prompt))
+-                    .multilineTextAlignment(.trailing)
+-                    .keyboardType(self.isWhole ? .numberPad : .decimalPad)
++        private func result(_ title: String, _ value: Double?) -> some View {
++            LabeledContent(title) {
++                Text("\(Format.signed(value))  \(Format.ratio(value, of: self.row.cost))").foregroundStyle(Format.color(value)).monospacedDigit()
+             }
+         }
+     }

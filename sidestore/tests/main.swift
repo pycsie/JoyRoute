@@ -1,4 +1,4 @@
-// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockLedger.swift AppRelease.swift main.swift && ./main
+// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockHostData.swift AppRelease.swift main.swift && ./main
 import Foundation
 
 typealias P = AutoRefreshPolicy
@@ -81,76 +81,68 @@ try FileManager.default.removeItem(at: root)
 
 func testStocks() throws {
     typealias S = Stocks
-    let d = { (text: String) in S.decimal(text)! }
-    func trade(_ action: S.Trade.Action, _ day: String, _ shares: Int = 0, _ price: String = "0", fee: String = "0", tax: String = "0", cash: String = "0") -> S.Trade {
-        S.Trade(action: action, day: day, shares: shares, price: d(price), fee: d(fee), tax: d(tax), cash: d(cash))
+
+    let address = S.Address(" https://Name.example.com/holdings?token=abc-1&x=2\n")
+    check("a pasted address is read", address?.base == "https://name.example.com" && address?.token == "abc-1")
+    check("it comes back the same after saving", address != nil && S.Address(address!.text) == address)
+    check("a token with special characters survives", S.Address("https://a.example.com/?token=a%2Bb%26c").flatMap { S.Address($0.text) }?.token == "a+b&c")
+    check("no token", S.Address("https://name.example.com/") == nil && S.Address("https://name.example.com/?token=") == nil)
+    check("not encrypted", S.Address("http://name.example.com/?token=abc") == nil)
+    check("not an address", S.Address("abc") == nil && S.Address("") == nil)
+    let request = address?.request("/api/holdings")
+    check("the token is in a header, not in the address", request?.url?.absoluteString == "https://name.example.com/api/holdings"
+        && request?.value(forHTTPHeaderField: "X-Access-Token") == "abc-1")
+
+    // Made-up numbers in the shape that the host answers.
+    func portfolio(missing: Int = 0, kdt: String = "null") throws -> S.Portfolio {
+        try JSONDecoder().decode(S.Portfolio.self, from: Data("""
+        {"rows":[
+          {"code":"9998","name":"甲","shares":1000.0,"avg":100.5,"cost":100500,"price":110.0,"px_src":"live","px_date":null,"value":110000.0,
+           "sell_est":400,"unreal_net":9100,"div":1500,"weight":100.0,"ma20":null,"vs_ma60":-3.2,"extra":{"a":1},
+           "warns":[{"k":"gc","t":"好消息","lv":0},{"k":"ma60","t":"跌破季線","lv":2}],"yv":{"dy":4.1,"pe":null,"pe_pct":12}},
+          {"code":"9999","name":"乙","shares":5,"avg":10,"cost":50,"price":null,"px_src":"none","value":null,"unreal_net":null,"div":0,"warns":[],"yv":null}],
+         "summary":{"n":2,"value":110000,"invested":100550,"n_no_px":\(missing),"unreal_net":9100,"sell_est":400,"div":1500},
+         "risks":["集中"],"updated":"2026-12-26 10:00:00","quote":{"data_time":"10:00:00","phase":"盤中","phase_code":"open","age_sec":3},
+         "sync":{"day":null,"at":null,"msg":"尚未同步"},"kdt":\(kdt)}
+        """.utf8))
     }
-    func holding(_ trades: [S.Trade], kind: S.Kind = .stock) -> S.Holding {
-        S.Holding(symbol: "9999", name: "測試", kind: kind, bucket: .short, trades: trades)
-    }
-    func fails(_ expected: S.LedgerError, _ body: () throws -> Void) -> Bool {
-        do { try body(); return false } catch { return error as? S.LedgerError == expected }
-    }
+    let all = try portfolio()
+    check("market value is after fee and tax", all.marketValue == 109_600)
+    check("profit without and with dividends", all.profit == 9100 && all.profitWithDividends == 10_600)
+    check("a row's profit", all.rows[0].profit == 9100 && all.rows[0].profitWithDividends == 10_600)
+    check("good news is not a warning", all.rows[0].alerts == ["跌破季線"])
+    check("a row without a price", all.rows[1].profit == nil && all.rows[1].profitWithDividends == nil)
+    check("trading hours come from the host", all.isTrading)
+    let partial = try portfolio(missing: 1)
+    check("no totals while a price is missing", partial.marketValue == nil && partial.profit == nil && partial.profitWithDividends == nil)
 
-    let full = S.Fees(), cheap = S.Fees(discount: d("2.8"), minimum: d("1"))
-    check("fee on 1,000,000 is 1425", full.fee(amount: 1_000_000) == 1425)
-    check("2.8 折 on 1,000,000 is 399", cheap.fee(amount: 1_000_000) == 399)
-    check("minimum fee", full.fee(amount: 1000) == 20 && cheap.fee(amount: 100) == 1)
-    check("fees round down", full.fee(amount: 21_000) == 29)
-    check("stock tax 0.3%", full.tax(amount: 100_000, kind: .stock) == 300)
-    check("ETF tax 0.1%", full.tax(amount: 100_000, kind: .etf) == 100)
-    check("tax rounds down", full.tax(amount: d("22350"), kind: .stock) == 67)
+    let kd = try portfolio(kdt: """
+        {"enabled":true,"stats":{"n":3,"win":66.7,"pnl":1200,"avg":1.1},
+         "per":[{"code":"9998","name":"甲","n":2,"win":1,"pnl":1000,"open":-300},{"code":"9999","name":"乙","n":1,"win":1,"pnl":200}],
+         "fund":{"invested":50000,"avg_left":120000,"worst_held":170000,"left":[{"code":"9998","name":"甲","n":2,"amt":120000}],"n_pos":1,"unheld_first":75000,"max_unit":100000,"n_auto":2},
+         "year":{"year":"2026","n":3,"win":2,"pnl":1200,"months":[{"m":"2026-12","pnl":1200}],"per":[]},
+         "drift":[{"code":"9998","name":"甲","rule":"kd_tp","dd":-2.5,"mae":-15.0,"held":4,"max_days":60,"n":2,"win":50,"bt_win":80,"flags":["win"]}],
+         "plan":{"rows":[{"code":"9998","name":"甲","state":"auto","rule":"kd_tp","half":2.5,"amount":50000,"bt":null}],"levels":[7,10,15],"avg_w":[1.5,2,3],"tp":4.0}}
+        """).kd
+    check("KD: closed and open together", kd?.per.map(\.total) == [700, 200])
+    check("KD: every part is read", kd?.year?.months.count == 1 && kd?.fund?.left.count == 1 && kd?.drift?.first?.flags == ["win"])
+    check("KD: units after averaging down", kd?.plan?.maxUnits == 7.5)
+    let changed = try portfolio(kdt: "{\"enabled\":true,\"per\":[],\"fund\":{\"new\":1}}")
+    check("one changed part leaves the rest", changed.kd != nil && changed.kd?.fund == nil && changed.rows.count == 2)
 
-    let deal = holding([
-        trade(.buy, "2026-01-05", 1000, "20", fee: "28"),
-        trade(.buy, "2026-01-06", 1000, "22", fee: "31"),
-        trade(.sell, "2026-01-07", 1000, "23", fee: "32", tax: "69"),
-        trade(.dividend, "2026-02-01", cash: "500"),
-    ])
-    var p = try deal.position()
-    check("average cost with fees", p.averageCost == d("21.0295") && p.shares == 1000)
-    check("realized after fees and tax", p.realized == d("1869.5"))
-    check("remaining cost", p.cost == d("21029.5"))
-    check("dividends are separate", p.dividends == 500)
+    let notices = try JSONDecoder().decode(S.Notices.self, from: Data("""
+        {"items":[{"id":1798250000002,"at":"12/26 10:00","text":"b"},{"id":1798250000001,"at":"12/26 09:59","text":"a"}]}
+        """.utf8)).items
+    var result = S.newNotices(notices, after: nil)
+    check("old notices are not announced the first time", result.announce.isEmpty && result.last == 1_798_250_000_002)
+    result = S.newNotices(notices, after: 1_798_250_000_001)
+    check("only newer ones are announced", result.announce.map(\.text) == ["b"] && result.last == 1_798_250_000_002)
+    check("in the order they were sent", S.newNotices(notices, after: 0).announce.map(\.text) == ["a", "b"])
+    check("an empty list keeps the place", S.newNotices([], after: 5).last == 5 && S.newNotices([], after: nil).last == 0)
 
-    p = try holding([trade(.buy, "2026-01-05", 3, "10", fee: "0"), trade(.sell, "2026-01-06", 1, "10"), trade(.sell, "2026-01-07", 2, "10")]).position()
-    check("nothing left after selling all", p == S.Position())
-
-    p = try holding([trade(.buy, "2026-01-05", 1000, "200", fee: "285"), trade(.bonus, "2026-03-01", 21_000)]).position()
-    check("a split keeps the cost", p.shares == 22_000 && p.cost == 200_285)
-
-    let late = holding([trade(.sell, "2026-01-07", 500, "23"), trade(.buy, "2026-01-05", 1000, "20")])
-    try check("trades count by day, not by entry", try late.position().shares == 500)
-    check("can't sell more than held", fails(.notEnoughShares(day: "2026-01-04")) {
-        _ = try holding([trade(.buy, "2026-01-05", 1000, "20"), trade(.sell, "2026-01-04", 1, "20")]).position()
-    })
-    check("a trade without shares is refused", fails(.invalidTrade) { _ = try holding([trade(.buy, "2026-01-05", 0, "20")]).position() })
-
-    var watch = deal
-    p = try watch.position()
-    check("no price, no market value", watch.marketValue(p, fees: full) == nil && watch.signal(p) == nil)
-    watch.lastPrice = d("21"); watch.buyBelow = d("21"); watch.sellAbove = d("23")
-    check("market value is after fee and tax", watch.marketValue(p, fees: full) == 21_000 - 29 - 63)
-    check("buy signal at the limit", watch.signal(p) == .buy)
-    watch.lastPrice = d("23")
-    check("sell signal at the limit", watch.signal(p) == .sell)
-    check("no sell signal without shares", watch.signal(S.Position()) == nil)
-
-    var other = holding([trade(.buy, "2026-01-05", 1000, "50")]); other.bucket = .long
-    var ledger = S.Ledger(fees: cheap, holdings: [watch, other])
-    try ledger.validate()
-    check("the buckets are separate", ledger.summary(.short).cost == d("21029.5") && ledger.summary(.long).cost == 50_000)
-    let all = ledger.summary(nil)
-    check("a missing price is left out", all.withoutPrice == 1 && all.pricedCost == d("21029.5") && all.cost == d("71029.5"))
-
-    ledger.holdings[0].buyBelow = d("21.35")
-    let copy = try S.Ledger.decode(JSONEncoder().encode(ledger))
-    check("a backup comes back exactly", copy == ledger && copy.holdings[0].buyBelow == d("21.35"))
-    var twice = ledger; twice.holdings[1].bucket = .short
-    check("the same stock twice in one bucket is refused", fails(.duplicate) { try twice.validate() })
-    var newer = ledger; newer.version = 2
-    check("a newer backup is refused", fails(.unsupportedVersion) { _ = try S.Ledger.decode(JSONEncoder().encode(newer)) })
-    check("numbers", S.decimal("1,234.5") == d("1234.5") && S.decimal("12abc") == nil && S.decimal("") == nil && S.decimal("1.2.3") == nil)
+    func interval(_ text: String) -> TimeInterval { S.pollInterval(at: ISO8601DateFormatter().date(from: text)!) }
+    check("weekday daytime in Taipei", interval("2026-12-25T00:00:00Z") == 60 && interval("2026-12-25T15:59:00Z") == 60)
+    check("night and weekend", interval("2026-12-24T23:59:00Z") == 900 && interval("2026-12-26T04:00:00Z") == 900)
 }
 try testStocks()
 
