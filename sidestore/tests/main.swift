@@ -200,6 +200,15 @@ func testStockPages() throws {
     check("auto-invest: price per share", auto?.codes.first?.average == 27 && fund.average == nil)
     try check("auto-invest: nothing asked from the broker yet", read(S.AutoInvest.self, #"{"month":null,"trading_day":0,"enabled":false,"live":false,"halted":null,"month_spent":0,"month_max":60000,"funds":{"at":null,"available":null,"balance":null,"settlements":[]},"rebal":{"growth_val_pct":null,"growth_cost_pct":null,"drift":null,"why":null},"codes":[],"fills":[]}"#).summary?.funds.available == nil)
 
+    try check("scorecard is off until it is allowed", read(S.Score.self, #"{"off":true}"#).off == true)
+    let score = try read(S.Score.self, """
+    {"day":"2026-12-24","groups":[{"name":"定投","n":3,"since":"2026-12-01","mine":100,"bench":150,"diff":-50},
+      {"name":"KD 自動單","n":1,"since":"2026-12-02","mine":null,"bench":null,"diff":null}],
+     "months":[{"month":"2026-12","amount":5,"amount_dca":6},{"month":"2027-01","amount":0,"amount_dca":0}],
+     "divs":[{"name":"甲","code":"00000","ex":"2027-02-17","pay_month":"2027-03","cash":1.5,"src":"去年同季","amount":15}]}
+    """)
+    check("scorecard", score.groups?.map(\.verdict) == ["輸 0050", "還不能比"] && score.months?.map(\.label) == ["12月", "1月"] && score.divs?.first?.amount == 15)
+
     let system = try read(S.System.self, #"{"health":{"ok":true,"why":"","phase_txt":"休市","data_time":"","uptime_sec":7300},"log":[],"data":{"error":"x"},"build":{"version":"1","newest":"2026-12-26 11:31"},"mem":{}}"#)
     check("system", system.uptime == "2 小時" && system.data?.items == nil && system.build?.newest == "2026-12-26 11:31")
     let alerts = try read(S.Alerts.self, #"{"items":[{"id":"a","code":"1","name":"甲","rule":"≤ 10","enabled":true,"value":null}],"types":{},"notify":{"cfg":{"daily_cap":10,"monthly_cap":180,"token":""},"today_sent":1,"month_sent":64}}"#)

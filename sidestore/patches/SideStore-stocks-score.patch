@@ -1,0 +1,207 @@
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+index 8f4dc5fb..0622c358 100644
+--- a/SideStore/Features/Stocks/StockHost.swift
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -177,6 +177,7 @@ extension Stocks {
+         let watchlist = Remote<Watchlist>("/api/kdwatch", file: "watchlist")
+         let market = Remote<Market>("/api/market", file: "market")
+         let auto = Remote<AutoInvest>("/api/autobuy/brief", file: "auto")
++        let score = Remote<Score>("/api/score", file: "score")
+         let alerts = Remote<Alerts>("/api/alerts", file: "alerts")
+         let system = Remote<System>("/api/sys?warn=1", file: "system")
+ 
+@@ -203,6 +204,7 @@ extension Stocks {
+                 self.watchlist.clear()
+                 self.market.clear()
+                 self.auto.clear()
++                self.score.clear()
+                 self.alerts.clear()
+                 self.system.clear()
+             }
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 446a83b0..3bab991c 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -439,4 +439,44 @@ extension Stocks {
+             return minutes < 1440 ? "\(minutes / 60) 小時" : "\(minutes / 1440) 天"
+         }
+     }
++
++    // MARK: Scorecard
++
++    struct Score: Decodable {
++        struct Group: Decodable, Identifiable {
++            let name: String
++            let n: Int
++            let since: String?
++            /// Nil when a price is missing on the host.
++            let mine: Double?
++            let bench: Double?
++            let diff: Double?
++            var id: String { self.name }
++            var verdict: String {
++                guard let diff = self.diff else { return "還不能比" }
++                return diff == 0 ? "一樣" : diff > 0 ? "贏 0050" : "輸 0050"
++            }
++        }
++        struct Month: Decodable, Identifiable {
++            let month: String
++            let amount: Double
++            let amount_dca: Double
++            var id: String { self.month }
++            /// "2027-03" as "3月". Twelve months never repeat one.
++            var label: String { "\(Int(self.month.suffix(2)) ?? 0)月" }
++        }
++        struct Dividend: Decodable {
++            let name: String
++            let ex: String
++            let cash: Double
++            let src: String
++            let amount: Double
++        }
++        /// True until it is switched on behind the PIN on the host's own page.
++        let off: Bool?
++        let day: String?
++        let groups: [Group]?
++        let months: [Month]?
++        let divs: [Dividend]?
++    }
+ }
+diff --git a/SideStore/Features/Stocks/StocksScoreScreen.swift b/SideStore/Features/Stocks/StocksScoreScreen.swift
+new file mode 100644
+index 00000000..258b9780
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksScoreScreen.swift
+@@ -0,0 +1,104 @@
++//
++//  StocksScoreScreen.swift
++//
++//  Whether the automatic orders did better than putting the same money into 0050 on the same days,
++//  and what the auto-invest funds are expected to pay. The host works out both.
++//
++
++import Charts
++import SwiftUI
++
++@available(iOS 17.0, *)
++extension Stocks {
++    struct ScoreView: View {
++        @ObservedObject var score: Remote<Score>
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    StatusRows(remote: self.score)
++                    if let score = self.score.answer {
++                        if score.off == true {
++                            Section {
++                                Label("還沒開啟", systemImage: "lock").font(.headline)
++                                Text("跟定投摘要共用一個開關：到網站的「定投」頁輸入 PIN，在「狀態」按「App 摘要：關」把它打開。")
++                                    .font(.subheadline).foregroundStyle(.secondary)
++                            }
++                        } else {
++                            self.comparison(score)
++                            self.dividends(score)
++                        }
++                    }
++                }
++                .navigationTitle("成績單")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++                .refreshable { await self.score.load() }
++                .task { await self.score.load() }
++            }
++        }
++
++        // MARK: Against 0050
++
++        private func comparison(_ score: Score) -> some View {
++            Section {
++                if score.groups?.isEmpty != false { Text("還沒有自動下單的成交").foregroundStyle(.secondary) }
++                ForEach(score.groups ?? []) { group in
++                    VStack(alignment: .leading, spacing: 6) {
++                        Text(group.name).font(.headline)
++                        LabeledContent("你的損益", value: Format.signed(group.mine))
++                        LabeledContent("改買 0050", value: Format.signed(group.bench))
++                        LabeledContent(group.verdict) {
++                            Text(Format.signed(group.diff)).font(.title3.bold()).foregroundStyle(Format.color(group.diff))
++                        }
++                        Text("\(group.n) 筆" + (group.since.map { "・\($0) 起" } ?? "")).font(.footnote).foregroundStyle(.secondary)
++                    }
++                    .monospacedDigit()
++                    .padding(.vertical, 2)
++                }
++            } header: {
++                Text("跟 0050 比")
++            } footer: {
++                Text("""
++                    每一筆買進的錢，改成同一天收盤買 0050；KD 賣掉的那天，0050 也當天賣。兩邊都含股利、扣手續費和稅，算到 \(score.day ?? "—") 收盤。
++                    自己手動買的沒有逐筆日期，不列入。KD 攤平的錢當成跟第一次同一天買。
++                    時間短的時候，輸贏多半是運氣。
++                    """)
++            }
++        }
++
++        // MARK: Dividends
++
++        @ViewBuilder private func dividends(_ score: Score) -> some View {
++            let months = score.months ?? []
++            if !months.isEmpty {
++                Section {
++                    LabeledContent("12 個月合計", value: Format.money(months.reduce(0) { $0 + $1.amount })).font(.headline)
++                    Chart(months) { month in
++                        BarMark(x: .value("月份", month.label), y: .value("元", month.amount))
++                    }
++                    .chartYAxis(UserDefaults.standard.bool(forKey: Format.hiddenKey) ? .hidden : .automatic)
++                    .frame(height: 160)
++                    LabeledContent("照定投繼續買，合計", value: Format.money(months.reduce(0) { $0 + $1.amount_dca }))
++                } header: {
++                    Text("定投股息預估（入帳月份）")
++                } footer: {
++                    Text("用已公告的配息，沒公告的用去年同一季推估，不是保證。長條只算目前的股數；入帳日用除息後約 27 天估。")
++                }
++                Section("每次配息") {
++                    ForEach(Array((score.divs ?? []).enumerated()), id: \.offset) { _, item in
++                        HStack {
++                            VStack(alignment: .leading, spacing: 2) {
++                                Text(item.name).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
++                                Text("\(item.ex) 除息・每股 \(Format.number(item.cash, digits: 3))・\(item.src)").font(.footnote).foregroundStyle(.secondary)
++                            }
++                            Spacer()
++                            Text(Format.money(item.amount)).font(.callout.monospacedDigit())
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 5725764a..1746c428 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -170,6 +170,7 @@ extension Stocks {
+         @ObservedObject var days: Remote<AssetDays>
+         @AppStorage("Features.stocks.order") private var order = Order.value
+         @State private var selected: Portfolio.Row?
++        @State private var isShowingScore = false
+         @State private var pending: Pending?
+ 
+         var body: some View {
+@@ -177,6 +178,7 @@ extension Stocks {
+                 StatusRows(remote: self.holdings)
+                 if let portfolio = self.holdings.answer {
+                     Section { SummaryCard(portfolio: portfolio) } footer: { Text(self.footer(portfolio)) }
++                    Section { Button("成績單（跟 0050 比、股息）") { self.isShowingScore = true } }
+                     if let days = self.days.answer?.rows { self.trend(days) }
+                     self.warnings(portfolio)
+                     Section {
+@@ -201,6 +203,7 @@ extension Stocks {
+             }
+             .refreshable { await self.holdings.load() }
+             .sheet(item: self.$selected) { HoldingDetail(row: $0) }
++            .sheet(isPresented: self.$isShowingScore) { ScoreView(score: Host.shared.score) }
+             .modifier(ConfirmModifier(pending: self.$pending))
+             .task { await self.days.load() }
+             // Every 10 seconds while the market is open, like the host's page.
