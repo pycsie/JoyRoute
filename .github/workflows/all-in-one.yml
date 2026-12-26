@@ -21,7 +21,7 @@ jobs:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
       SIDESIGN_COMMIT: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
       MINIMUXER_COMMIT: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
-      VERSION: 0.7.0-login.3+452e5f9
+      VERSION: 0.7.0-login.4+452e5f9
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +46,8 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-auto-refresh.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-features.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-joyroute.patch"
+          cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign-client-info.patch"
           git diff --stat; git -C Dependencies/SideSign diff --stat
@@ -62,6 +64,29 @@ jobs:
             src/SideStore/Features/FeatureGuard.swift src/SideStore/Features/FeatureStore.swift ours/sidestore/tests/main.swift
           ./policy-tests
       - run: brew install ldid xcbeautify
+      - name: Test the location core
+        working-directory: ours/core
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          cargo test --locked
+      - name: Build the location core as a framework
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          (cd ours/core && cargo rustc --release --locked --target aarch64-apple-ios --lib --crate-type cdylib -- \
+            -C link-arg=-Wl,-install_name,@rpath/JoyRouteCore.framework/JoyRouteCore)
+          fw=src/JoyRouteCore/JoyRouteCore.framework
+          mkdir -p "$fw"
+          cp ours/core/target/aarch64-apple-ios/release/libjoyroute_core.dylib "$fw/JoyRouteCore"
+          cp ours/sidestore/joyroute/Info.plist "$fw/Info.plist"
+          plutil -lint "$fw/Info.plist"
+          otool -L "$fw/JoyRouteCore"
+          nm -gU "$fw/JoyRouteCore" | awk '{print $NF}' | sed 's/^_//' | sort > exported.txt
+          grep -oE 'symbol\("jr_[a-z_]+"' src/SideStore/Features/JoyRoute/JoyRouteLibrary.swift | cut -d'"' -f2 | sort > wanted.txt
+          test -s wanted.txt
+          missing=$(comm -23 wanted.txt exported.txt); test -z "$missing" || { echo "missing: $missing"; exit 1; }
       - name: Build
         working-directory: src
         run: |
@@ -83,7 +108,10 @@ jobs:
           grep -qF "[AutoRefresh] decision:" strings.txt
           grep -qF "Features.disabledAfterCrash" strings.txt
           grep -qF "<MacBookPro18,3> <Mac OS X;26.6;25F84>" strings.txt
-          ls "$app/PlugIns"
+          test -x "$app/Frameworks/JoyRouteCore.framework/JoyRouteCore"
+          grep -qF "Frameworks/JoyRouteCore.framework/JoyRouteCore" strings.txt
+          ! otool -L "$app/SideStore" | grep -q JoyRouteCore
+          ls "$app/PlugIns" "$app/Frameworks"
           shasum -a 256 SideStore.ipa | tee SideStore.ipa.sha256
       - uses: actions/upload-artifact@v4
         with:

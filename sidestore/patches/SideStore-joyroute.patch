@@ -1,0 +1,1290 @@
+diff --git a/JoyRouteCore/include/joyroute.h b/JoyRouteCore/include/joyroute.h
+new file mode 100644
+index 00000000..39df5243
+--- /dev/null
++++ b/JoyRouteCore/include/joyroute.h
+@@ -0,0 +1,34 @@
++#ifndef JOYROUTE_H
++#define JOYROUTE_H
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++typedef struct {
++    int32_t state;    // 0 未啟動、1 模擬中、2 重新連線中、3 已中斷
++    int32_t mode;     // 0 定點、1 搖桿、2 路線
++    bool paused;
++    double lat;
++    double lon;
++    double progress;  // 路線進度 0...1
++} JRStatus;
++
++int32_t jr_check_pairing(const uint8_t *data, size_t len);
++int32_t jr_start(const uint8_t *pairing, size_t len, const char *ip, double lat, double lon);
++int32_t jr_mount(const uint8_t *pairing, size_t len, const char *ip,
++                 const uint8_t *image, size_t image_len,
++                 const uint8_t *trust, size_t trust_len,
++                 const uint8_t *manifest, size_t manifest_len);
++int32_t jr_stop(void);
++int32_t jr_teleport(double lat, double lon);
++int32_t jr_joystick(double bearing, double speed);
++int32_t jr_route(const double *coords, size_t count, double speed, int32_t repeat, bool vary);
++int32_t jr_pause(bool paused);
++int32_t jr_route_speed(double speed);
++JRStatus jr_status(void);
++int32_t jr_loopback_start(const uint8_t *server_private, const uint8_t *client_public);
++bool jr_loopback_connected(void);
++size_t jr_gpx(const uint8_t *data, size_t len, double *out, size_t cap);
++void jr_error(char *buf, size_t cap);
++
++#endif
+diff --git a/JoyRouteCore/include/module.modulemap b/JoyRouteCore/include/module.modulemap
+new file mode 100644
+index 00000000..e912b0f8
+--- /dev/null
++++ b/JoyRouteCore/include/module.modulemap
+@@ -0,0 +1,4 @@
++module CJoyRoute {
++    header "joyroute.h"
++    export *
++}
+diff --git a/Makefile b/Makefile
+index 70d71ab2..44b31ee3 100755
+--- a/Makefile
++++ b/Makefile
+@@ -249,7 +249,13 @@ clean-build:
+ 	@echo "Cleaning build artifacts..."
+ 	@xcodebuild clean -project AltStore.xcodeproj -scheme SideStore
+ 
+-fakesign-apps:
++# The location simulation core is loaded on demand, so Xcode doesn't know about it.
++embed-joyroute:
++	mkdir -p SideStore.xcarchive/Products/Applications/SideStore.app/Frameworks
++	cp -R JoyRouteCore/JoyRouteCore.framework SideStore.xcarchive/Products/Applications/SideStore.app/Frameworks/
++	ldid -S SideStore.xcarchive/Products/Applications/SideStore.app/Frameworks/JoyRouteCore.framework/JoyRouteCore
++
++fakesign-apps: embed-joyroute
+ 	ldid -SAltStore/Resources/ReleaseEntitlements.plist SideStore.xcarchive/Products/Applications/SideStore.app/SideStore
+ 	ldid -SAltWidget/Resources/ReleaseEntitlements.plist SideStore.xcarchive/Products/Applications/SideStore.app/PlugIns/AltWidgetExtension.appex/AltWidgetExtension
+ 
+diff --git a/SideStore/AutoRefresh/AutoRefreshManager.swift b/SideStore/AutoRefresh/AutoRefreshManager.swift
+index e9444f16..85aae084 100644
+--- a/SideStore/AutoRefresh/AutoRefreshManager.swift
++++ b/SideStore/AutoRefresh/AutoRefreshManager.swift
+@@ -71,6 +71,12 @@ final class AutoRefreshManager {
+             break
+         }
+ 
++        // Both use the same connection to the device, so leave a running simulation alone.
++        guard !JoyRoute.isSimulating else {
++            debugLog("[AutoRefresh] Location simulation is running; trying again at the next opening.")
++            return
++        }
++
+         guard await self.waitForDevice() else {
+             debugLog("[AutoRefresh] The device can't be reached; not refreshing.")
+             self.show("這次沒有自動續簽", detail: "請確認 WireGuard 已連線，再重新開啟 App。" + Self.expiry(dates))
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+index a4aed692..21de409e 100644
+--- a/SideStore/Features/FeaturesViewController.swift
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -22,6 +22,7 @@ final class FeatureListModel: ObservableObject {
+     }
+ 
+     func setEnabled(_ isEnabled: Bool, for feature: PersonalFeature) {
++        if feature == .joyroute, !isEnabled { JoyRoute.stopSimulating?() }
+         self.featureGuard.setEnabled(isEnabled, for: feature.id)
+         self.reload()
+     }
+@@ -149,6 +150,7 @@ final class FeatureContainerViewController: UIViewController {
+         super.init(nibName: nil, bundle: nil)
+         self.title = feature.title
+         self.navigationItem.largeTitleDisplayMode = .never
++        self.hidesBottomBarWhenPushed = true
+     }
+ 
+     required init?(coder: NSCoder) {
+@@ -180,6 +182,24 @@ final class FeatureContainerViewController: UIViewController {
+         self.featureGuard.enter(self.feature.id)
+     }
+ 
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        self.setContentSwipeBack(enabled: false)
++    }
++
++    override func viewWillDisappear(_ animated: Bool) {
++        super.viewWillDisappear(animated)
++        self.setContentSwipeBack(enabled: true)
++    }
++
++    /// Since iOS 26 a swipe anywhere goes back, which gets in the way of a map or a joystick.
++    /// Swiping from the edge still works.
++    private func setContentSwipeBack(enabled: Bool) {
++        if #available(iOS 26.0, *) {
++            self.navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = enabled
++        }
++    }
++
+     override func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
+         self.isOnScreen = false
+diff --git a/SideStore/Features/JoyRoute/AppModel.swift b/SideStore/Features/JoyRoute/AppModel.swift
+new file mode 100644
+index 00000000..f31ff62c
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/AppModel.swift
+@@ -0,0 +1,263 @@
++import CJoyRoute
++import CoreLocation
++import Foundation
++import MapKit
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    enum Panel: String, CaseIterable, Identifiable {
++        case point = "定點", joystick = "搖桿", route = "路線"
++        var id: String { rawValue }
++    }
++
++    @MainActor
++    final class AppModel: ObservableObject {
++        /// 離開頁面後模擬仍要繼續，所以整個 App 共用一份，第一次打開時才建立。
++        static let shared = AppModel()
++
++        @Published var panel: Panel = .point
++        @Published var target: CLLocationCoordinate2D?
++        @Published var waypoints: [CLLocationCoordinate2D] = []
++        @Published var savedRoutes: [SavedRoute] = []
++        @Published var status = JRStatus() {
++            didSet { JoyRoute.isSimulating = isActive }
++        }
++        @Published var busy: String?
++        @Published var alert: String?
++        @Published var hasPairing = Storage.pairing != nil
++        @Published var hasOwnPairing = Storage.ownPairing != nil
++
++        @Published var speedKmh: Double {
++            didSet {
++                UserDefaults.standard.set(speedKmh, forKey: "Features.joyroute.speed")
++                if status.mode == 2 { Core.routeSpeed(speedKmh / 3.6) }
++            }
++        }
++        @Published var repeatMode: RepeatMode = .once
++        @Published var vary = true
++
++        private let keepAlive = KeepAlive()
++        private var timer: Timer?
++
++        private init() {
++            let saved = UserDefaults.standard.double(forKey: "Features.joyroute.speed")
++            speedKmh = saved > 0 ? saved : 5
++            do {
++                savedRoutes = try Storage.loadRoutes()
++                try Core.load()
++            } catch {
++                alert = error.localizedDescription
++            }
++            JoyRoute.stopSimulating = { [weak self] in Task { await self?.stop() } }
++            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
++                Task { @MainActor in self?.poll() }
++            }
++        }
++
++        var isActive: Bool { status.state == 1 || status.state == 2 }
++        var position: CLLocationCoordinate2D? {
++            status.state == 0 ? nil : CLLocationCoordinate2D(latitude: status.lat, longitude: status.lon)
++        }
++        var routeRunning: Bool { isActive && status.mode == 2 }
++
++        private func poll() {
++            guard busy == nil else { return }
++            let previous = status.state
++            status = Core.status()
++            if status.state == 3 && previous != 3 {
++                keepAlive.stop()
++                alert = "連線已中斷，定位可能已恢復成真實位置。請確認 WireGuard 後重新開始。"
++            }
++        }
++
++        // MARK: 模擬控制
++
++        /// 尚未啟動時先建立連線，已啟動則直接沿用。
++        private func ensureStarted(at c: CLLocationCoordinate2D) async -> Bool {
++            if isActive { return true }
++            guard busy == nil else { return false }
++            guard let pairing = Storage.pairing else {
++                alert = "找不到配對檔。請先在 SideStore 完成配對，或到右上角的設定匯入。"
++                return false
++            }
++            busy = "連線中…"
++            defer {
++                busy = nil
++                status = Core.status()
++            }
++            await prepareTunnel()
++            do {
++                if try await !Core.start(pairing: pairing, at: c) {
++                    busy = "準備開發者映像（首次需下載）…"
++                    let files = try await Storage.imageFiles()
++                    busy = "掛載開發者映像…"
++                    try await Core.mount(pairing: pairing, files: files)
++                    busy = "連線中…"
++                    guard try await Core.start(pairing: pairing, at: c) else {
++                        alert = "開發者映像掛載後仍無法使用，請重新開機再試。"
++                        return false
++                    }
++                }
++                keepAlive.start()
++                return true
++            } catch {
++                alert = error.localizedDescription
++                return false
++            }
++        }
++
++        /// 和續簽共用 SideStore 的隧道，所以先等它在開啟 App 後完成連線。
++        private func prepareTunnel() async {
++            for _ in 0..<40 where AppBootManager.shared.isConnecting {
++                try? await Task.sleep(nanoseconds: 500_000_000)
++            }
++            // App 暫停過久時，隧道的對端可能已經停掉。
++            if UserDefaults.standard.enableEMPforWireguard { try? await startEMProxy() }
++        }
++
++        func moveToTarget() async {
++            guard let target else { return }
++            if isActive {
++                Core.teleport(target)
++            } else {
++                _ = await ensureStarted(at: target)
++            }
++            status = Core.status()
++        }
++
++        func startRoute() async {
++            guard waypoints.count >= 2, await ensureStarted(at: waypoints[0]) else { return }
++            if !Core.route(waypoints, speed: speedKmh / 3.6, repeatMode: repeatMode, vary: vary) {
++                alert = "路線無效，請至少加入兩個不同的點。"
++            }
++            status = Core.status()
++        }
++
++        func togglePause() {
++            Core.pause(!status.paused)
++            status = Core.status()
++        }
++
++        /// strength 為 0...1；放開搖桿時傳 0。
++        func joystick(bearing: Double, strength: Double) {
++            guard isActive else { return }
++            Core.joystick(bearing: bearing, speed: strength * speedKmh / 3.6)
++        }
++
++        func stop() async {
++            guard busy == nil else { return }
++            busy = "恢復真實定位…"
++            do {
++                try await Core.stop()
++            } catch {
++                alert = "無法確認是否已恢復真實定位。請開啟地圖檢查；若仍是模擬位置，請重新開機。"
++            }
++            keepAlive.stop()
++            busy = nil
++            status = Core.status()
++        }
++
++        // MARK: 配對檔與路線
++
++        private func readFile(_ url: URL) throws -> Data {
++            let scoped = url.startAccessingSecurityScopedResource()
++            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
++            return try Data(contentsOf: url)
++        }
++
++        func importPairing(_ result: Result<URL, Error>) {
++            do {
++                let data = try readFile(result.get())
++                try Core.checkPairing(data)
++                try Storage.savePairing(data)
++                refreshPairing()
++            } catch {
++                alert = error.localizedDescription
++            }
++        }
++
++        func deletePairing() {
++            Storage.deletePairing()
++            refreshPairing()
++        }
++
++        func refreshPairing() {
++            hasPairing = Storage.pairing != nil
++            hasOwnPairing = Storage.ownPairing != nil
++        }
++
++        func importGPX(_ result: Result<URL, Error>) {
++            do {
++                let points = Core.parseGPX(try readFile(result.get()))
++                guard points.count >= 2 else {
++                    alert = "這個 GPX 檔裡找不到可用的路線。"
++                    return
++                }
++                waypoints = points
++            } catch {
++                alert = error.localizedDescription
++            }
++        }
++
++        func saveRoute(name: String) {
++            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
++            savedRoutes.append(SavedRoute(name: trimmed.isEmpty ? "未命名路線" : trimmed,
++                                          points: waypoints.map { [$0.latitude, $0.longitude] }))
++            persistRoutes()
++        }
++
++        func deleteRoutes(at offsets: IndexSet) {
++            savedRoutes.remove(atOffsets: offsets)
++            persistRoutes()
++        }
++
++        private func persistRoutes() {
++            do { try Storage.saveRoutes(savedRoutes) } catch { alert = error.localizedDescription }
++        }
++
++        /// 用 Apple 地圖的步行路線，把目前各點改成沿道路行走。
++        func followRoads() async {
++            guard busy == nil, waypoints.count >= 2 else { return }
++            guard waypoints.count <= 25 else {
++                alert = "沿道路規劃最多支援 25 個點。"
++                return
++            }
++            busy = "規劃道路…"
++            defer { busy = nil }
++            var result: [CLLocationCoordinate2D] = []
++            do {
++                for (from, to) in zip(waypoints, waypoints.dropFirst()) {
++                    let request = MKDirections.Request()
++                    request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
++                    request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
++                    request.transportType = .walking
++                    guard let line = try await MKDirections(request: request).calculate().routes.first?.polyline else {
++                        throw MKError(.directionsNotFound)
++                    }
++                    var part = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: line.pointCount)
++                    line.getCoordinates(&part, range: NSRange(location: 0, length: line.pointCount))
++                    result += part
++                }
++                waypoints = result
++            } catch {
++                alert = "找不到完整的步行路線，已保留原本的直線路線。"
++            }
++        }
++
++        /// 搜尋地點；也接受「25.0340, 121.5645」這種座標。
++        func search(_ text: String) async -> CLLocationCoordinate2D? {
++            let parts = text.split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " }).compactMap { Double(String($0)) }
++            if parts.count == 2 {
++                let c = CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1])
++                if CLLocationCoordinate2DIsValid(c) { return c }
++            }
++            let request = MKLocalSearch.Request()
++            request.naturalLanguageQuery = text
++            guard let item = try? await MKLocalSearch(request: request).start().mapItems.first else {
++                alert = "找不到「\(text)」。"
++                return nil
++            }
++            return item.placemark.coordinate
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/Core.swift b/SideStore/Features/JoyRoute/Core.swift
+new file mode 100644
+index 00000000..64bb1184
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/Core.swift
+@@ -0,0 +1,131 @@
++import CJoyRoute
++import CoreLocation
++import Foundation
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct CoreError: LocalizedError {
++        let code: Int32
++        let detail: String
++
++        var errorDescription: String? {
++            let text: String
++            switch code {
++            case -2: text = "無法辨識這個配對檔，請重新產生後再匯入。"
++            case -3: text = "連不到本機服務。請確認 WireGuard 的 SideStore 隧道已開啟，並連上 Wi-Fi 再試。"
++            case -4: text = "iPhone 拒絕這個配對檔。它可能已失效，請用電腦重新產生一份。"
++            case -5: text = "開發者通道建立失敗。請把 WireGuard 的 SideStore 隧道關掉再打開，然後重試。"
++            case -6: text = "開發者映像無法使用。請確認網路正常、開發者模式已開啟。"
++            case -7: text = "定位模擬服務沒有回應。請重試；仍失敗時重新開機。"
++            default: text = "操作失敗。"
++            }
++            return "\(text)\n\n(\(code)) \(detail)"
++        }
++    }
++
++    /// Rust 核心的 Swift 包裝。會阻塞的呼叫都在專用佇列執行。
++    enum Core {
++        private static let queue = DispatchQueue(label: "joyroute.core", qos: .userInitiated)
++        static let deviceIP = "10.7.0.1"
++
++        private static func library() throws -> Library { try Library.shared.get() }
++        private static var loaded: Library? { try? Library.shared.get() }
++
++        /// 元件無法載入時丟出原因。
++        static func load() throws { _ = try library() }
++        static func status() -> JRStatus { loaded?.status() ?? JRStatus() }
++        static func teleport(_ c: CLLocationCoordinate2D) { _ = loaded?.teleport(c.latitude, c.longitude) }
++        static func joystick(bearing: Double, speed: Double) { _ = loaded?.joystick(bearing, speed) }
++        static func pause(_ paused: Bool) { _ = loaded?.pause(paused) }
++        static func routeSpeed(_ speed: Double) { _ = loaded?.routeSpeed(speed) }
++
++        private static func lastError() -> String {
++            var buffer = [CChar](repeating: 0, count: 512)
++            loaded?.error(&buffer, buffer.count)
++            return String(cString: buffer)
++        }
++
++        private static func run(_ body: @escaping () -> Int32) async throws -> Int32 {
++            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
++                queue.async {
++                    let code = body()
++                    if code < 0 {
++                        continuation.resume(throwing: CoreError(code: code, detail: lastError()))
++                    } else {
++                        continuation.resume(returning: code)
++                    }
++                }
++            }
++        }
++
++        private static func pointer(_ raw: UnsafeRawBufferPointer) -> UnsafePointer<UInt8>? {
++            raw.bindMemory(to: UInt8.self).baseAddress
++        }
++
++        static func checkPairing(_ data: Data) throws {
++            let library = try library()
++            let code = data.withUnsafeBytes { library.checkPairing(pointer($0), data.count) }
++            if code < 0 { throw CoreError(code: code, detail: lastError()) }
++        }
++
++        /// 回傳 false 代表要先掛載開發者映像。
++        static func start(pairing: Data, at c: CLLocationCoordinate2D) async throws -> Bool {
++            let library = try library()
++            let code = try await run {
++                pairing.withUnsafeBytes { library.start(pointer($0), pairing.count, deviceIP, c.latitude, c.longitude) }
++            }
++            return code == 0
++        }
++
++        static func mount(pairing: Data, files: ImageFiles) async throws {
++            let library = try library()
++            _ = try await run {
++                pairing.withUnsafeBytes { p in
++                    files.image.withUnsafeBytes { i in
++                        files.trustCache.withUnsafeBytes { t in
++                            files.manifest.withUnsafeBytes { m in
++                                library.mount(pointer(p), pairing.count, deviceIP,
++                                         pointer(i), files.image.count,
++                                         pointer(t), files.trustCache.count,
++                                         pointer(m), files.manifest.count)
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        static func stop() async throws {
++            let library = try library()
++            _ = try await run { library.stop() }
++        }
++
++        static func route(_ points: [CLLocationCoordinate2D], speed: Double, repeatMode: RepeatMode, vary: Bool) -> Bool {
++            let flat = points.flatMap { [$0.latitude, $0.longitude] }
++            return loaded?.route(flat, points.count, speed, repeatMode.rawValue, vary) == 0
++        }
++
++        static func parseGPX(_ data: Data) -> [CLLocationCoordinate2D] {
++            guard let library = loaded else { return [] }
++            return data.withUnsafeBytes { raw in
++                let total = library.gpx(pointer(raw), data.count, nil, 0)
++                guard total > 0 else { return [] }
++                var flat = [Double](repeating: 0, count: total * 2)
++                _ = library.gpx(pointer(raw), data.count, &flat, total)
++                return (0..<total).map { CLLocationCoordinate2D(latitude: flat[$0 * 2], longitude: flat[$0 * 2 + 1]) }
++            }
++        }
++    }
++
++    enum RepeatMode: Int32, CaseIterable, Identifiable {
++        case once = 0, loop = 1, pingPong = 2
++        var id: Int32 { rawValue }
++        var title: String {
++            switch self {
++            case .once: return "單次"
++            case .loop: return "循環"
++            case .pingPong: return "來回"
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/JoyRoute.swift b/SideStore/Features/JoyRoute/JoyRoute.swift
+new file mode 100644
+index 00000000..4473dba1
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/JoyRoute.swift
+@@ -0,0 +1,26 @@
++//
++//  JoyRoute.swift
++//
++//  Location simulation, moved here from the JoyRoute app.
++//
++
++import SwiftUI
++
++/// Keeps this feature's type names apart from SideStore's.
++enum JoyRoute {
++    /// SideStore has a `Button` of its own.
++    typealias Button = SwiftUI.Button
++
++    /// Set while a simulated location is active, also after the page was closed.
++    @MainActor static var isSimulating = false
++    /// Ends the simulation. Nil until the feature was opened.
++    @MainActor static var stopSimulating: (() -> Void)?
++
++    @MainActor
++    static func makeView() -> AnyView {
++        if #available(iOS 17.4, *) {
++            return AnyView(MapScreen().environmentObject(AppModel.shared))
++        }
++        return AnyView(Text("模擬定位需要 iOS 17.4 以上。").padding())
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/JoyRouteLibrary.swift b/SideStore/Features/JoyRoute/JoyRouteLibrary.swift
+new file mode 100644
+index 00000000..d1902784
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/JoyRouteLibrary.swift
+@@ -0,0 +1,59 @@
++//
++//  JoyRouteLibrary.swift
++//
++//  Loads the Rust core the first time the feature is opened. It is not linked to the app,
++//  so a problem with it can't keep the app from starting.
++//
++
++import CJoyRoute
++import Foundation
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct Library {
++        typealias Bytes = UnsafePointer<UInt8>
++
++        let checkPairing: @convention(c) (Bytes?, Int) -> Int32
++        let start: @convention(c) (Bytes?, Int, UnsafePointer<CChar>?, Double, Double) -> Int32
++        let mount: @convention(c) (Bytes?, Int, UnsafePointer<CChar>?, Bytes?, Int, Bytes?, Int, Bytes?, Int) -> Int32
++        let stop: @convention(c) () -> Int32
++        let teleport: @convention(c) (Double, Double) -> Int32
++        let joystick: @convention(c) (Double, Double) -> Int32
++        let route: @convention(c) (UnsafePointer<Double>?, Int, Double, Int32, Bool) -> Int32
++        let pause: @convention(c) (Bool) -> Int32
++        let routeSpeed: @convention(c) (Double) -> Int32
++        let status: @convention(c) () -> JRStatus
++        let gpx: @convention(c) (Bytes?, Int, UnsafeMutablePointer<Double>?, Int) -> Int
++        let error: @convention(c) (UnsafeMutablePointer<CChar>?, Int) -> Void
++
++        struct LoadError: LocalizedError {
++            let detail: String
++            var errorDescription: String? { "模擬定位元件無法載入，請重新安裝 App。\n\n\(detail)" }
++        }
++
++        static let shared = Result { try Library() }
++
++        private init() throws {
++            let path = Bundle.main.bundleURL.appendingPathComponent("Frameworks/JoyRouteCore.framework/JoyRouteCore").path
++            guard let handle = dlopen(path, RTLD_NOW | RTLD_LOCAL) else {
++                throw LoadError(detail: dlerror().map { String(cString: $0) } ?? "dlopen")
++            }
++            func symbol<T>(_ name: String, as type: T.Type = T.self) throws -> T {
++                guard let address = dlsym(handle, name) else { throw LoadError(detail: name) }
++                return unsafeBitCast(address, to: type)
++            }
++            self.checkPairing = try symbol("jr_check_pairing")
++            self.start = try symbol("jr_start")
++            self.mount = try symbol("jr_mount")
++            self.stop = try symbol("jr_stop")
++            self.teleport = try symbol("jr_teleport")
++            self.joystick = try symbol("jr_joystick")
++            self.route = try symbol("jr_route")
++            self.pause = try symbol("jr_pause")
++            self.routeSpeed = try symbol("jr_route_speed")
++            self.status = try symbol("jr_status")
++            self.gpx = try symbol("jr_gpx")
++            self.error = try symbol("jr_error")
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/JoystickView.swift b/SideStore/Features/JoyRoute/JoystickView.swift
+new file mode 100644
+index 00000000..c8f78c0b
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/JoystickView.swift
+@@ -0,0 +1,46 @@
++import SwiftUI
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct JoystickView: View {
++        /// 方位角（北為 0）與推動幅度 0...1。
++        let onChange: (Double, Double) -> Void
++        @State private var knob: CGSize = .zero
++        private let radius: CGFloat = 65
++
++        var body: some View {
++            ZStack {
++                Circle().fill(.ultraThinMaterial)
++                Circle().strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1)
++                Text("北").font(.caption2).foregroundStyle(.secondary).offset(y: -radius + 12)
++                Circle().fill(Color.accentColor).frame(width: 56, height: 56).shadow(radius: 3).offset(knob)
++            }
++            .frame(width: radius * 2, height: radius * 2)
++            .contentShape(Circle())
++            .gesture(
++                DragGesture(minimumDistance: 0)
++                    .onChanged { value in
++                        let dx = value.location.x - radius
++                        let dy = value.location.y - radius
++                        let length = sqrt(dx * dx + dy * dy)
++                        let scale = length > radius ? radius / length : 1
++                        knob = CGSize(width: dx * scale, height: dy * scale)
++                        let strength = min(Double(length / radius), 1)
++                        // 中心留一小塊死區，避免手指輕放就移動。
++                        if strength < 0.15 {
++                            onChange(0, 0)
++                        } else {
++                            let degrees = Double(atan2(dx, -dy)) * 180 / Double.pi
++                            onChange(degrees < 0 ? degrees + 360 : degrees, strength)
++                        }
++                    }
++                    .onEnded { _ in
++                        withAnimation(.spring(duration: 0.2)) { knob = .zero }
++                        onChange(0, 0)
++                    }
++            )
++            .onDisappear { onChange(0, 0) }
++            .accessibilityLabel("移動搖桿")
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/KeepAlive.swift b/SideStore/Features/JoyRoute/KeepAlive.swift
+new file mode 100644
+index 00000000..2adca87d
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/KeepAlive.swift
+@@ -0,0 +1,46 @@
++import CoreLocation
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    /// 模擬期間使用背景定位，讓 App 切到背景後連線不中斷。
++    final class KeepAlive: NSObject, CLLocationManagerDelegate {
++        private let manager = CLLocationManager()
++        private var wanted = false
++
++        override init() {
++            super.init()
++            manager.delegate = self
++            manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
++            manager.pausesLocationUpdatesAutomatically = false
++        }
++
++        func start() {
++            wanted = true
++            apply()
++        }
++
++        func stop() {
++            wanted = false
++            manager.stopUpdatingLocation()
++            manager.allowsBackgroundLocationUpdates = false
++        }
++
++        private func apply() {
++            guard wanted else { return }
++            switch manager.authorizationStatus {
++            case .notDetermined:
++                manager.requestWhenInUseAuthorization()
++            case .authorizedAlways, .authorizedWhenInUse:
++                manager.allowsBackgroundLocationUpdates = true
++                manager.showsBackgroundLocationIndicator = true
++                manager.startUpdatingLocation()
++            default:
++                break
++            }
++        }
++
++        func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { apply() }
++        func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {}
++        func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/MapScreen.swift b/SideStore/Features/JoyRoute/MapScreen.swift
+new file mode 100644
+index 00000000..0d32e511
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/MapScreen.swift
+@@ -0,0 +1,171 @@
++import MapKit
++import SwiftUI
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct MapScreen: View {
++        @EnvironmentObject private var model: AppModel
++        @State private var camera: MapCameraPosition = .region(
++            MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 25.0340, longitude: 121.5645),
++                               latitudinalMeters: 1500, longitudinalMeters: 1500))
++        @State private var query = ""
++        @State private var follow = true
++        @State private var showSettings = false
++
++        var body: some View {
++            ZStack(alignment: .top) {
++                map
++                VStack(spacing: 8) {
++                    searchBar
++                    statusBadge
++                }
++                .padding(.horizontal)
++            }
++            .safeAreaInset(edge: .bottom) { controls }
++            .overlay { busyOverlay }
++            .sheet(isPresented: $showSettings) { SettingsView() }
++            .alert("提示", isPresented: Binding(get: { model.alert != nil && !showSettings },
++                                              set: { if !$0 { model.alert = nil } })) {
++                Button("好", role: .cancel) {}
++            } message: {
++                Text(model.alert ?? "")
++            }
++            .onChange(of: model.status.lat) { recenter() }
++            .onChange(of: model.status.lon) { recenter() }
++        }
++
++        private var map: some View {
++            MapReader { proxy in
++                Map(position: $camera) {
++                    if model.waypoints.count >= 2 {
++                        MapPolyline(coordinates: model.waypoints).stroke(.blue, lineWidth: 5)
++                    }
++                    if let first = model.waypoints.first {
++                        Marker("起點", systemImage: "flag.fill", coordinate: first).tint(.green)
++                    }
++                    if model.waypoints.count >= 2, let last = model.waypoints.last {
++                        Marker("終點", systemImage: "flag.checkered", coordinate: last).tint(.blue)
++                    }
++                    if model.panel == .point, let target = model.target {
++                        Marker("目標", systemImage: "mappin", coordinate: target).tint(.red)
++                    }
++                    if let position = model.position {
++                        Annotation("模擬位置", coordinate: position) {
++                            Circle().fill(.orange).frame(width: 20, height: 20)
++                                .overlay(Circle().stroke(.white, lineWidth: 3)).shadow(radius: 3)
++                        }
++                    }
++                }
++                .mapControls { MapScaleView() }
++                .onTapGesture { point in
++                    guard let c = proxy.convert(point, from: .local) else { return }
++                    if model.panel == .route {
++                        if !model.routeRunning { model.waypoints.append(c) }
++                    } else {
++                        model.target = c
++                        if model.panel == .joystick && !model.isActive {
++                            Task { await model.moveToTarget() }
++                        }
++                    }
++                }
++            }
++        }
++
++        private var searchBar: some View {
++            HStack {
++                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
++                TextField("搜尋地點或輸入座標", text: $query)
++                    .submitLabel(.search)
++                    .autocorrectionDisabled()
++                    .onSubmit { runSearch() }
++                Button { follow.toggle() } label: {
++                    Image(systemName: follow ? "location.fill" : "location")
++                }
++                .accessibilityLabel(follow ? "停止跟隨位置" : "跟隨位置")
++                Button { showSettings = true } label: {
++                    Image(systemName: model.hasPairing ? "gearshape" : "exclamationmark.triangle.fill")
++                        .foregroundStyle(model.hasPairing ? Color.accentColor : Color.orange)
++                }
++                .accessibilityLabel("設定")
++            }
++            .padding(12)
++            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
++        }
++
++        @ViewBuilder private var statusBadge: some View {
++            if let (text, color) = badge {
++                Label(text, systemImage: "circle.fill")
++                    .font(.footnote.weight(.medium))
++                    .foregroundStyle(color)
++                    .padding(.horizontal, 12).padding(.vertical, 6)
++                    .background(.regularMaterial, in: Capsule())
++            }
++        }
++
++        private var badge: (String, Color)? {
++            switch model.status.state {
++            case 1:
++                if model.status.mode == 2 {
++                    let percent = Int(model.status.progress * 100)
++                    return (model.status.paused ? "已暫停 \(percent)%" : "路線進行中 \(percent)%", .orange)
++                }
++                return ("模擬中", .orange)
++            case 2: return ("重新連線中…", .yellow)
++            case 3: return ("已中斷", .red)
++            default: return nil
++            }
++        }
++
++        private var controls: some View {
++            VStack(spacing: 12) {
++                Picker("模式", selection: $model.panel) {
++                    ForEach(Panel.allCases) { Text($0.rawValue).tag($0) }
++                }
++                .pickerStyle(.segmented)
++
++                switch model.panel {
++                case .point: PointPanel()
++                case .joystick: JoystickPanel()
++                case .route: RoutePanel()
++                }
++
++                if model.status.state != 0 {
++                    Button(role: .destructive) { Task { await model.stop() } } label: {
++                        Label("停止並恢復真實定位", systemImage: "stop.fill").frame(maxWidth: .infinity)
++                    }
++                    .buttonStyle(.bordered)
++                }
++            }
++            .padding()
++            .background(.regularMaterial)
++            .disabled(model.busy != nil)
++        }
++
++        @ViewBuilder private var busyOverlay: some View {
++            if let busy = model.busy {
++                ProgressView(busy).padding(24)
++                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
++            }
++        }
++
++        private func runSearch() {
++            let text = query.trimmingCharacters(in: .whitespaces)
++            guard !text.isEmpty else { return }
++            Task {
++                guard let c = await model.search(text) else { return }
++                if model.panel == .route { model.waypoints.append(c) } else { model.target = c }
++                follow = false
++                move(to: c)
++            }
++        }
++
++        private func recenter() {
++            guard follow, let position = model.position else { return }
++            move(to: position)
++        }
++
++        private func move(to c: CLLocationCoordinate2D) {
++            withAnimation { camera = .region(MKCoordinateRegion(center: c, latitudinalMeters: 800, longitudinalMeters: 800)) }
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/Panels.swift b/SideStore/Features/JoyRoute/Panels.swift
+new file mode 100644
+index 00000000..459b2aef
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/Panels.swift
+@@ -0,0 +1,157 @@
++import SwiftUI
++import UniformTypeIdentifiers
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct PointPanel: View {
++        @EnvironmentObject private var model: AppModel
++
++        var body: some View {
++            if let target = model.target {
++                Text(String(format: "%.6f, %.6f", target.latitude, target.longitude))
++                    .font(.callout.monospacedDigit())
++            } else {
++                Text("點一下地圖選擇位置").foregroundStyle(.secondary)
++            }
++            Button { Task { await model.moveToTarget() } } label: {
++                Label("移到這裡", systemImage: "mappin.and.ellipse").frame(maxWidth: .infinity)
++            }
++            .buttonStyle(.borderedProminent)
++            .disabled(model.target == nil)
++        }
++    }
++
++    struct JoystickPanel: View {
++        @EnvironmentObject private var model: AppModel
++
++        var body: some View {
++            SpeedControl()
++            if model.isActive {
++                JoystickView { bearing, strength in model.joystick(bearing: bearing, strength: strength) }
++            } else {
++                Text("點一下地圖選擇起點，就會開始模擬").foregroundStyle(.secondary)
++            }
++        }
++    }
++
++    struct RoutePanel: View {
++        @EnvironmentObject private var model: AppModel
++        @State private var importing = false
++        @State private var naming = false
++        @State private var showSaved = false
++        @State private var name = ""
++
++        var body: some View {
++            HStack {
++                Text(model.waypoints.isEmpty ? "點地圖依序加入路線點" : "\(model.waypoints.count) 個點")
++                    .foregroundStyle(.secondary)
++                Spacer()
++                Button { _ = model.waypoints.popLast() } label: { Image(systemName: "arrow.uturn.backward") }
++                    .accessibilityLabel("移除最後一點")
++                    .disabled(model.waypoints.isEmpty || model.routeRunning)
++                Menu {
++                    Button("沿道路規劃", systemImage: "road.lanes") { Task { await model.followRoads() } }
++                        .disabled(model.waypoints.count < 2)
++                    Button("匯入 GPX", systemImage: "square.and.arrow.down") { importing = true }
++                    Button("儲存路線", systemImage: "bookmark") { name = ""; naming = true }
++                        .disabled(model.waypoints.count < 2)
++                    Button("我的路線", systemImage: "list.bullet") { showSaved = true }
++                    Button("清除全部", systemImage: "trash", role: .destructive) { model.waypoints = [] }
++                } label: {
++                    Image(systemName: "ellipsis.circle")
++                }
++                .accessibilityLabel("路線選項")
++                .disabled(model.routeRunning)
++            }
++            .font(.title3)
++            .fileImporter(isPresented: $importing,
++                          allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml, .xml, .data]) { model.importGPX($0) }
++            .alert("儲存路線", isPresented: $naming) {
++                TextField("名稱", text: $name)
++                Button("儲存") { model.saveRoute(name: name) }
++                Button("取消", role: .cancel) {}
++            }
++            .sheet(isPresented: $showSaved) { SavedRoutesView() }
++
++            SpeedControl()
++            HStack {
++                Picker("重複", selection: $model.repeatMode) {
++                    ForEach(RepeatMode.allCases) { Text($0.title).tag($0) }
++                }
++                .pickerStyle(.segmented)
++                Toggle("速度浮動", isOn: $model.vary).toggleStyle(.button)
++            }
++            .disabled(model.routeRunning)
++
++            if model.routeRunning {
++                Button { model.togglePause() } label: {
++                    Label(model.status.paused ? "繼續" : "暫停", systemImage: model.status.paused ? "play.fill" : "pause.fill")
++                        .frame(maxWidth: .infinity)
++                }
++                .buttonStyle(.borderedProminent)
++            } else {
++                Button { Task { await model.startRoute() } } label: {
++                    Label("開始移動", systemImage: "play.fill").frame(maxWidth: .infinity)
++                }
++                .buttonStyle(.borderedProminent)
++                .disabled(model.waypoints.count < 2)
++            }
++        }
++    }
++
++    struct SpeedControl: View {
++        @EnvironmentObject private var model: AppModel
++        private struct Preset: Identifiable {
++            let icon: String
++            let label: String
++            let speed: Double
++            var id: String { label }
++        }
++        private let presets = [
++            Preset(icon: "figure.walk", label: "走路", speed: 5),
++            Preset(icon: "figure.run", label: "跑步", speed: 10),
++            Preset(icon: "bicycle", label: "單車", speed: 20),
++            Preset(icon: "car.fill", label: "開車", speed: 50),
++        ]
++
++        var body: some View {
++            HStack(spacing: 14) {
++                ForEach(presets) { preset in
++                    Button { model.speedKmh = preset.speed } label: { Image(systemName: preset.icon) }
++                        .accessibilityLabel(preset.label)
++                        .foregroundStyle(model.speedKmh == preset.speed ? Color.accentColor : Color.secondary)
++                }
++                Slider(value: $model.speedKmh, in: 1...120, step: 1).accessibilityLabel("速度")
++                Text("\(Int(model.speedKmh)) km/h").font(.footnote.monospacedDigit()).frame(width: 66, alignment: .trailing)
++            }
++        }
++    }
++
++    struct SavedRoutesView: View {
++        @EnvironmentObject private var model: AppModel
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    ForEach(model.savedRoutes) { route in
++                        Button {
++                            model.waypoints = route.coordinates
++                            dismiss()
++                        } label: {
++                            LabeledContent(route.name, value: "\(route.points.count) 個點")
++                        }
++                    }
++                    .onDelete { model.deleteRoutes(at: $0) }
++                }
++                .overlay {
++                    if model.savedRoutes.isEmpty {
++                        ContentUnavailableView("還沒有儲存的路線", systemImage: "map")
++                    }
++                }
++                .navigationTitle("我的路線")
++                .toolbar { Button("完成") { dismiss() } }
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/SettingsView.swift b/SideStore/Features/JoyRoute/SettingsView.swift
+new file mode 100644
+index 00000000..884c8b8c
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/SettingsView.swift
+@@ -0,0 +1,59 @@
++import SwiftUI
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct SettingsView: View {
++        @EnvironmentObject private var model: AppModel
++        @Environment(\.dismiss) private var dismiss
++        @State private var importing = false
++        @State private var tunnel = "檢查中…"
++        @State private var confirmDelete = false
++
++        var body: some View {
++            NavigationStack {
++                Form {
++                    Section {
++                        LabeledContent("配對檔", value: model.hasOwnPairing ? "自行匯入" : (model.hasPairing ? "使用 SideStore 的" : "找不到"))
++                        Button(model.hasOwnPairing ? "更換配對檔" : "改用其他配對檔") { importing = true }
++                        if model.hasOwnPairing {
++                            Button("刪除自行匯入的配對檔", role: .destructive) { confirmDelete = true }
++                        }
++                    } footer: {
++                        Text("平常不必匯入，直接使用 SideStore 的配對檔。配對檔等同這支 iPhone 的信任憑證，請勿傳給別人。")
++                    }
++
++                    Section {
++                        LabeledContent("隧道", value: tunnel)
++                    } footer: {
++                        Text("和續簽共用 WireGuard 的「SideStore」隧道，不必再切換。另外需要連上 Wi-Fi，並開啟「設定 → 隱私權與安全性 → 開發者模式」。")
++                    }
++
++                    Section {
++                        Button("清除開發者映像快取") { Storage.deleteImage() }
++                    } footer: {
++                        Text("iOS 更新後若映像無法掛載，清除後會重新下載。")
++                    }
++
++                    Section("注意") {
++                        Text("其他 App 可以偵測到模擬定位，並可能依其規定限制帳號。離開這個頁面後模擬仍會繼續，使用完請按「停止」。")
++                    }
++                }
++                .task {
++                    model.refreshPairing()
++                    if case .success = await isMinimuxerReady() { tunnel = "已連線" } else { tunnel = "未連線" }
++                }
++                .navigationTitle("設定")
++                .toolbar { Button("完成") { dismiss() } }
++                .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { model.importPairing($0) }
++                .confirmationDialog("刪除自行匯入的配對檔？", isPresented: $confirmDelete, titleVisibility: .visible) {
++                    Button("刪除", role: .destructive) { model.deletePairing() }
++                }
++                .alert("提示", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
++                    Button("好", role: .cancel) {}
++                } message: {
++                    Text(model.alert ?? "")
++                }
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/Storage.swift b/SideStore/Features/JoyRoute/Storage.swift
+new file mode 100644
+index 00000000..7a975ab4
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/Storage.swift
+@@ -0,0 +1,97 @@
++import CoreLocation
++import Foundation
++import MinimuxerCommon
++
++@available(iOS 17.4, *)
++extension JoyRoute {
++    struct ImageFiles {
++        let image: Data
++        let trustCache: Data
++        let manifest: Data
++    }
++
++    struct SavedRoute: Codable, Identifiable {
++        var id = UUID()
++        var name: String
++        var points: [[Double]]
++
++        var coordinates: [CLLocationCoordinate2D] {
++            points.filter { $0.count == 2 }.map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
++        }
++    }
++
++    enum Storage {
++        /// 路線放在這個功能自己的資料夾，讀取失敗時原檔會保留。
++        private static let store = FeatureStore(id: "joyroute")
++
++        /// 配對檔是信任憑證，和映像快取一起放在不進備份的子資料夾。
++        private static func folder() throws -> URL {
++            var url = store.directory.appendingPathComponent("private", isDirectory: true)
++            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
++            var values = URLResourceValues()
++            values.isExcludedFromBackup = true
++            try url.setResourceValues(values)
++            return url
++        }
++
++        private static func write(_ data: Data, _ name: String) throws {
++            try data.write(to: folder().appendingPathComponent(name),
++                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
++        }
++
++        private static func read(_ name: String) -> Data? {
++            guard let url = try? folder().appendingPathComponent(name) else { return nil }
++            return try? Data(contentsOf: url)
++        }
++
++        /// 自行匯入的配對檔；沒有的話使用 SideStore 的。
++        static var ownPairing: Data? { read("pairing.plist") }
++        static var pairing: Data? {
++            if let own = ownPairing { return own }
++            let manager = PairingFileManager.shared
++            return (manager.fetchPairingFile(for: .rppairing) ?? manager.fetchPairingFile()).map { Data($0.utf8) }
++        }
++        static func savePairing(_ data: Data) throws { try write(data, "pairing.plist") }
++        static func deletePairing() {
++            if let url = try? folder().appendingPathComponent("pairing.plist") {
++                try? FileManager.default.removeItem(at: url)
++            }
++        }
++
++        static func loadRoutes() throws -> [SavedRoute] {
++            try store.load([SavedRoute].self, from: "routes") ?? []
++        }
++        static func saveRoutes(_ routes: [SavedRoute]) throws {
++            try store.save(routes, to: "routes")
++        }
++
++        // Apple 開發者映像的公開鏡像；掛載時 iPhone 會向 Apple 驗證簽章。
++        private static let imageBase =
++            "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/"
++
++        static func imageFiles() async throws -> ImageFiles {
++            ImageFiles(image: try await fetch("Image.dmg"),
++                       trustCache: try await fetch("Image.dmg.trustcache"),
++                       manifest: try await fetch("BuildManifest.plist"))
++        }
++
++        static func deleteImage() {
++            for name in ["Image.dmg", "Image.dmg.trustcache", "BuildManifest.plist"] {
++                if let url = try? folder().appendingPathComponent(name) {
++                    try? FileManager.default.removeItem(at: url)
++                }
++            }
++        }
++
++        private static func fetch(_ name: String) async throws -> Data {
++            if let cached = read(name), !cached.isEmpty { return cached }
++            guard let url = URL(string: imageBase + name) else { throw URLError(.badURL) }
++            let (data, response) = try await URLSession.shared.data(from: url)
++            guard (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else {
++                throw URLError(.badServerResponse)
++            }
++            try write(data, name)
++            return data
++        }
++    }
++}
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index ca0a96c6..c0aec804 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -59,16 +59,15 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+     func makeView() -> AnyView {
+         switch self {
+         case .joyroute:
+-            return AnyView(FeaturePlaceholderView(feature: self, note: "併入之前，請繼續使用獨立的 JoyRoute App。"))
++            return JoyRoute.makeView()
+         case .stocks, .house, .artale, .jobs:
+-            return AnyView(FeaturePlaceholderView(feature: self, note: nil))
++            return AnyView(FeaturePlaceholderView(feature: self))
+         }
+     }
+ }
+ 
+ struct FeaturePlaceholderView: View {
+     let feature: PersonalFeature
+-    let note: String?
+ 
+     var body: some View {
+         VStack(spacing: 12) {
+@@ -77,7 +76,7 @@ struct FeaturePlaceholderView: View {
+                 .foregroundColor(self.feature.color)
+                 .accessibilityHidden(true)
+             Text("尚未完成").font(.title2.bold())
+-            Text(self.note ?? "這裡之後會放：\(self.feature.subtitle)。")
++            Text("這裡之後會放：\(self.feature.subtitle)。")
+                 .foregroundColor(.secondary)
+                 .multilineTextAlignment(.center)
+         }
+diff --git a/xcconfigs/AltStore.xcconfig b/xcconfigs/AltStore.xcconfig
+index b7d24f61..009ad2c0 100644
+--- a/xcconfigs/AltStore.xcconfig
++++ b/xcconfigs/AltStore.xcconfig
+@@ -5,4 +5,7 @@ PRODUCT_BUNDLE_IDENTIFIER = $(MAIN_BUNDLE_IDENTIFIER)
+ // for ios14 and above swift runtime is included
+ ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO
+ 
++// C header of the location simulation core
++SWIFT_INCLUDE_PATHS = $(inherited) $(SRCROOT)/JoyRouteCore/include
++
+ #include? "../local.xcconfig"
