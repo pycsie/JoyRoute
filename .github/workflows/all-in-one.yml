@@ -23,9 +23,9 @@ jobs:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
       SIDESIGN_COMMIT: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
       MINIMUXER_COMMIT: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
-      VERSION: 0.7.0-login.11+452e5f9
+      VERSION: 0.7.0-login.12+452e5f9
       # Raise this together with sidestore/RELEASE_NOTES.md to publish a new version.
-      AIO_BUILD: "11"
+      AIO_BUILD: "12"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,6 +59,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks-pages.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks-edits.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks-push.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks-fixes.patch"
           /usr/libexec/PlistBuddy -c "Set :AllInOneBuild $AIO_BUILD" AltStore/Info.plist
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"

@@ -1,0 +1,96 @@
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 775bfa27..446a83b0 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -317,6 +317,8 @@ extension Stocks {
+             let pnl: Double?
+             let ret: Double?
+             var id: String { self.code }
++            /// Per share, with the buying fees.
++            var average: Double? { self.shares > 0 ? self.invested / self.shares : nil }
+         }
+         struct Fill: Decodable {
+             let t: String
+diff --git a/SideStore/Features/Stocks/StocksMorePages.swift b/SideStore/Features/Stocks/StocksMorePages.swift
+index 4c6a26ac..def3fd6a 100644
+--- a/SideStore/Features/Stocks/StocksMorePages.swift
++++ b/SideStore/Features/Stocks/StocksMorePages.swift
+@@ -310,7 +310,13 @@ extension Stocks {
+                     if let why = summary.balance.why, !why.isEmpty { Text(why) }
+                 }
+             }
+-            Section("各檔") { ForEach(summary.codes) { self.fund($0) } }
++            Section {
++                ForEach(summary.codes) { self.fund($0) }
++            } header: {
++                Text("各檔")
++            } footer: {
++                Text("只算自動定投買進的部分。均價含買進手續費，損益已扣賣出的手續費和稅。")
++            }
+             Section("最近成交") {
+                 if summary.fills.isEmpty { Text("還沒有成交").foregroundStyle(.secondary) }
+                 ForEach(Array(summary.fills.enumerated()), id: \.offset) { _, fill in
+@@ -337,13 +343,15 @@ extension Stocks {
+                     Text(Format.signed(fund.pnl)).font(.headline.monospacedDigit()).foregroundStyle(Format.color(fund.pnl))
+                 }
+                 HStack {
+-                    Text("\(fund.code)・投入 \(Format.money(fund.invested))").foregroundStyle(.secondary)
++                    Text("\(fund.code)・\(Format.money(fund.shares)) 股・均價 \(Format.price(fund.average))").foregroundStyle(.secondary)
+                     Spacer()
+                     Text(Format.percent(fund.ret, digits: 2)).foregroundStyle(Format.color(fund.pnl))
+                 }
+                 .font(.footnote.monospacedDigit())
+                 if fund.base_target > 0 { ProgressView(value: min(max(fund.base_spent / fund.base_target, 0), 1)) }
+-                Text("本月固定 \(Format.money(fund.base_spent))／\(Format.money(fund.base_target))・加碼預備金 \(Format.money(fund.reserve))")
++                Text("投入 \(Format.money(fund.invested))・加碼預備金 \(Format.money(fund.reserve))")
++                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                Text("本月固定 \(Format.money(fund.base_spent))／\(Format.money(fund.base_target))")
+                     .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+             }
+             .padding(.vertical, 2)
+diff --git a/SideStore/Features/Stocks/StocksPushScreen.swift b/SideStore/Features/Stocks/StocksPushScreen.swift
+index cde34f28..8ebc988a 100644
+--- a/SideStore/Features/Stocks/StocksPushScreen.swift
++++ b/SideStore/Features/Stocks/StocksPushScreen.swift
+@@ -13,7 +13,9 @@ extension Stocks {
+         @ObservedObject var alerts: Remote<Alerts>
+         @Environment(\.dismiss) private var dismiss
+         @State private var address = ""
+-        @State private var secret = Stocks.newBarkSecret()
++        /// The Face ID lock closes this page whenever the app goes to the background, as it does on the way to Bark.
++        @MainActor private static var current = Stocks.newBarkSecret()
++        @State private var secret = Self.current
+         @State private var isSettingUp = false
+         @State private var isCopied = false
+         @State private var isBusy = false
+@@ -68,7 +70,8 @@ extension Stocks {
+         private var manageSection: some View {
+             Section {
+                 Button("重新設定") {
+-                    self.secret = Stocks.newBarkSecret()
++                    Self.current = Stocks.newBarkSecret()
++                    self.secret = Self.current
+                     self.isCopied = false
+                     self.message = nil
+                     self.isSettingUp = true
+@@ -101,7 +104,7 @@ extension Stocks {
+             } header: {
+                 Text("2. 設定加密")
+             } footer: {
+-                Text("在 Bark 首頁找到「推送加密」，按加密設定：演算法選 AES256、模式選 CBC、Padding 選 pkcs7，把金鑰貼到 Key，按完成。這樣 Bark 和 Apple 的伺服器都看不到通知內容。")
++                Text("在 Bark 首頁按「加密設定」（日文是「暗号化設定」）：演算法選 AES256、模式選 CBC、Padding 選 pkcs7，把金鑰貼到 Key，按完成。這樣 Bark 和 Apple 的伺服器都看不到通知內容。")
+             }
+             Section {
+                 TextField("https://api.day.app/…", text: self.$address).autocorrectionDisabled().textInputAutocapitalization(.never)
+@@ -111,9 +114,9 @@ extension Stocks {
+                 Button("儲存並傳一則測試") { self.save() }.disabled(self.address.isEmpty || self.isBusy)
+                 if let message = self.message { Text(message).foregroundStyle(.orange) }
+             } header: {
+-                Text("3. 貼上 Bark 的測試網址")
++                Text("3. 貼上你的 Bark 網址")
+             } footer: {
+-                Text("在 Bark 首頁複製任一個測試網址，貼到這裡。只會取出裡面的推播金鑰，存在你的主機。")
++                Text("在 Bark 首頁按複製鍵右邊的小箭頭，選「複製地址和 Key」（日文是「アドレスとキーをコピー」），貼到這裡。只會取出裡面的推播金鑰，存在你的主機。")
+             }
+         }
+ 

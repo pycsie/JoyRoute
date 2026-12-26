@@ -196,6 +196,8 @@ func testStockPages() throws {
      "fills":[{"t":"2026-12-24 09:31","code":"00000","qty":10,"price":27.0,"cost":271,"live":true,"why":"固定"}]}
     """).summary
     check("auto-invest", auto?.tradingDay == 18 && auto?.funds.settlements.first?.amount == -1000 && auto?.codes.count == 1 && auto?.fills.first?.why == "固定")
+    let fund = try JSONDecoder().decode(S.AutoInvest.Fund.self, from: Data(#"{"code":"0","name":"乙","base_target":0,"base_spent":0,"reserve":0,"shares":0,"invested":0,"pnl":null,"ret":null}"#.utf8))
+    check("auto-invest: price per share", auto?.codes.first?.average == 27 && fund.average == nil)
     try check("auto-invest: nothing asked from the broker yet", read(S.AutoInvest.self, #"{"month":null,"trading_day":0,"enabled":false,"live":false,"halted":null,"month_spent":0,"month_max":60000,"funds":{"at":null,"available":null,"balance":null,"settlements":[]},"rebal":{"growth_val_pct":null,"growth_cost_pct":null,"drift":null,"why":null},"codes":[],"fills":[]}"#).summary?.funds.available == nil)
 
     let system = try read(S.System.self, #"{"health":{"ok":true,"why":"","phase_txt":"休市","data_time":"","uptime_sec":7300},"log":[],"data":{"error":"x"},"build":{"version":"1","newest":"2026-12-26 11:31"},"mem":{}}"#)
