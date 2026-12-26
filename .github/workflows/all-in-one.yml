@@ -21,7 +21,7 @@ jobs:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
       SIDESIGN_COMMIT: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
       MINIMUXER_COMMIT: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
-      VERSION: 0.7.0-login.4+452e5f9
+      VERSION: 0.7.0-login.5+452e5f9
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,6 +47,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-auto-refresh.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-features.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-joyroute.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks.patch"
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign-client-info.patch"
@@ -61,7 +62,8 @@ jobs:
       - name: Test the rules
         run: |
           swiftc -o policy-tests src/SideStore/AutoRefresh/AutoRefreshPolicy.swift \
-            src/SideStore/Features/FeatureGuard.swift src/SideStore/Features/FeatureStore.swift ours/sidestore/tests/main.swift
+            src/SideStore/Features/FeatureGuard.swift src/SideStore/Features/FeatureStore.swift \
+            src/SideStore/Features/Stocks/StockLedger.swift ours/sidestore/tests/main.swift
           ./policy-tests
       - run: brew install ldid xcbeautify
       - name: Test the location core

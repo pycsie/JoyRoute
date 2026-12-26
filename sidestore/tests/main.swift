@@ -1,4 +1,4 @@
-// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift main.swift && ./main
+// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockLedger.swift main.swift && ./main
 import Foundation
 
 typealias P = AutoRefreshPolicy
@@ -76,5 +76,82 @@ check("damaged data is kept", savedAs.map { (try? Data(contentsOf: stocks.direct
 try check("the feature starts over", try stocks.load([String].self, from: "list") == nil)
 try check("the other feature is untouched", try house.load([String].self, from: "list") == ["南區"])
 try FileManager.default.removeItem(at: root)
+
+// MARK: Stocks
+
+func testStocks() throws {
+    typealias S = Stocks
+    let d = { (text: String) in S.decimal(text)! }
+    func trade(_ action: S.Trade.Action, _ day: String, _ shares: Int = 0, _ price: String = "0", fee: String = "0", tax: String = "0", cash: String = "0") -> S.Trade {
+        S.Trade(action: action, day: day, shares: shares, price: d(price), fee: d(fee), tax: d(tax), cash: d(cash))
+    }
+    func holding(_ trades: [S.Trade], kind: S.Kind = .stock) -> S.Holding {
+        S.Holding(symbol: "9999", name: "測試", kind: kind, bucket: .short, trades: trades)
+    }
+    func fails(_ expected: S.LedgerError, _ body: () throws -> Void) -> Bool {
+        do { try body(); return false } catch { return error as? S.LedgerError == expected }
+    }
+
+    let full = S.Fees(), cheap = S.Fees(discount: d("2.8"), minimum: d("1"))
+    check("fee on 1,000,000 is 1425", full.fee(amount: 1_000_000) == 1425)
+    check("2.8 折 on 1,000,000 is 399", cheap.fee(amount: 1_000_000) == 399)
+    check("minimum fee", full.fee(amount: 1000) == 20 && cheap.fee(amount: 100) == 1)
+    check("fees round down", full.fee(amount: 21_000) == 29)
+    check("stock tax 0.3%", full.tax(amount: 100_000, kind: .stock) == 300)
+    check("ETF tax 0.1%", full.tax(amount: 100_000, kind: .etf) == 100)
+    check("tax rounds down", full.tax(amount: d("22350"), kind: .stock) == 67)
+
+    let deal = holding([
+        trade(.buy, "2026-01-05", 1000, "20", fee: "28"),
+        trade(.buy, "2026-01-06", 1000, "22", fee: "31"),
+        trade(.sell, "2026-01-07", 1000, "23", fee: "32", tax: "69"),
+        trade(.dividend, "2026-02-01", cash: "500"),
+    ])
+    var p = try deal.position()
+    check("average cost with fees", p.averageCost == d("21.0295") && p.shares == 1000)
+    check("realized after fees and tax", p.realized == d("1869.5"))
+    check("remaining cost", p.cost == d("21029.5"))
+    check("dividends are separate", p.dividends == 500)
+
+    p = try holding([trade(.buy, "2026-01-05", 3, "10", fee: "0"), trade(.sell, "2026-01-06", 1, "10"), trade(.sell, "2026-01-07", 2, "10")]).position()
+    check("nothing left after selling all", p == S.Position())
+
+    p = try holding([trade(.buy, "2026-01-05", 1000, "200", fee: "285"), trade(.bonus, "2026-03-01", 21_000)]).position()
+    check("a split keeps the cost", p.shares == 22_000 && p.cost == 200_285)
+
+    let late = holding([trade(.sell, "2026-01-07", 500, "23"), trade(.buy, "2026-01-05", 1000, "20")])
+    try check("trades count by day, not by entry", try late.position().shares == 500)
+    check("can't sell more than held", fails(.notEnoughShares(day: "2026-01-04")) {
+        _ = try holding([trade(.buy, "2026-01-05", 1000, "20"), trade(.sell, "2026-01-04", 1, "20")]).position()
+    })
+    check("a trade without shares is refused", fails(.invalidTrade) { _ = try holding([trade(.buy, "2026-01-05", 0, "20")]).position() })
+
+    var watch = deal
+    p = try watch.position()
+    check("no price, no market value", watch.marketValue(p, fees: full) == nil && watch.signal(p) == nil)
+    watch.lastPrice = d("21"); watch.buyBelow = d("21"); watch.sellAbove = d("23")
+    check("market value is after fee and tax", watch.marketValue(p, fees: full) == 21_000 - 29 - 63)
+    check("buy signal at the limit", watch.signal(p) == .buy)
+    watch.lastPrice = d("23")
+    check("sell signal at the limit", watch.signal(p) == .sell)
+    check("no sell signal without shares", watch.signal(S.Position()) == nil)
+
+    var other = holding([trade(.buy, "2026-01-05", 1000, "50")]); other.bucket = .long
+    var ledger = S.Ledger(fees: cheap, holdings: [watch, other])
+    try ledger.validate()
+    check("the buckets are separate", ledger.summary(.short).cost == d("21029.5") && ledger.summary(.long).cost == 50_000)
+    let all = ledger.summary(nil)
+    check("a missing price is left out", all.withoutPrice == 1 && all.pricedCost == d("21029.5") && all.cost == d("71029.5"))
+
+    ledger.holdings[0].buyBelow = d("21.35")
+    let copy = try S.Ledger.decode(JSONEncoder().encode(ledger))
+    check("a backup comes back exactly", copy == ledger && copy.holdings[0].buyBelow == d("21.35"))
+    var twice = ledger; twice.holdings[1].bucket = .short
+    check("the same stock twice in one bucket is refused", fails(.duplicate) { try twice.validate() })
+    var newer = ledger; newer.version = 2
+    check("a newer backup is refused", fails(.unsupportedVersion) { _ = try S.Ledger.decode(JSONEncoder().encode(newer)) })
+    check("numbers", S.decimal("1,234.5") == d("1234.5") && S.decimal("12abc") == nil && S.decimal("") == nil && S.decimal("1.2.3") == nil)
+}
+try testStocks()
 
 exit(failed == 0 ? 0 : 1)
