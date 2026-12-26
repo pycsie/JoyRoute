@@ -74,7 +74,15 @@ jobs:
             src/SideStore/AppUpdate/AppRelease.swift ours/sidestore/tests/main.swift
           ./policy-tests
       - run: brew install ldid xcbeautify
+      # The location core seldom changes, so its framework is kept until it does.
+      - name: Restore the location core
+        id: core
+        uses: actions/cache@v4
+        with:
+          path: src/JoyRouteCore/JoyRouteCore.framework
+          key: core-${{ hashFiles('ours/core/**', 'ours/sidestore/joyroute/**') }}
       - name: Test the location core
+        if: steps.core.outputs.cache-hit != 'true'
         working-directory: ours/core
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -82,6 +90,7 @@ jobs:
           rustup target add aarch64-apple-ios
           cargo test --locked
       - name: Build the location core as a framework
+        if: steps.core.outputs.cache-hit != 'true'
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: |
@@ -92,16 +101,28 @@ jobs:
           cp ours/core/target/aarch64-apple-ios/release/libjoyroute_core.dylib "$fw/JoyRouteCore"
           cp ours/sidestore/joyroute/Info.plist "$fw/Info.plist"
           plutil -lint "$fw/Info.plist"
+      - name: Check the location core
+        run: |
+          fw=src/JoyRouteCore/JoyRouteCore.framework
           otool -L "$fw/JoyRouteCore"
           nm -gU "$fw/JoyRouteCore" | awk '{print $NF}' | sed 's/^_//' | sort > exported.txt
           grep -oE 'symbol\("jr_[a-z_]+"' src/SideStore/Features/JoyRoute/JoyRouteLibrary.swift | cut -d'"' -f2 | sort > wanted.txt
           test -s wanted.txt
           missing=$(comm -23 wanted.txt exported.txt); test -z "$missing" || { echo "missing: $missing"; exit 1; }
+      # Xcode reuses the compiled result of every file whose contents did not change.
+      - name: Restore compiled files
+        uses: actions/cache@v4
+        with:
+          path: src/build/compilation-cache
+          key: compiled-${{ matrix.runner }}-${{ github.run_id }}
+          restore-keys: compiled-${{ matrix.runner }}-
       - name: Build
         working-directory: src
         run: |
           python3 scripts/ci/workflow.py set-marketing-version "$VERSION"
+          printf '\nCOMPILATION_CACHE_ENABLE_CACHING = YES\nCOMPILATION_CACHE_CAS_PATH = %s\nCOMPILATION_CACHE_LIMIT_SIZE = 2G\n' "$PWD/build/compilation-cache" >> Build.xcconfig
           python3 scripts/ci/workflow.py build
+          du -sh build/compilation-cache || true
       - name: Show errors
         if: failure()
         working-directory: src
