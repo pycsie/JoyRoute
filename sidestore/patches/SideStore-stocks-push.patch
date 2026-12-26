@@ -1,0 +1,313 @@
+diff --git a/SideStore/Features/Stocks/StockEdits.swift b/SideStore/Features/Stocks/StockEdits.swift
+index 0c20b62f..7d9b2d7b 100644
+--- a/SideStore/Features/Stocks/StockEdits.swift
++++ b/SideStore/Features/Stocks/StockEdits.swift
+@@ -134,6 +134,31 @@ extension Stocks {
+         }
+     }
+ 
++    // MARK: Push through Bark
++
++    /// Bark's own key for this phone, from the test address that Bark shows: https://api.day.app/KEY/...
++    static func barkDevice(_ text: String) -> String? {
++        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        var key = text
++        if text.contains("/") {
++            guard let parts = URLComponents(string: text), parts.scheme == "https", parts.host == "api.day.app" else { return nil }
++            key = parts.path.split(separator: "/").first.map(String.init) ?? ""
++        }
++        return key.range(of: "^[A-Za-z0-9]{10,64}$", options: .regularExpression) != nil ? key : nil
++    }
++
++    /// 32 letters and digits, for AES-256.
++    static func newBarkSecret() -> String {
++        let letters = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
++        var generator = SystemRandomNumberGenerator()
++        return String((0..<32).map { _ in letters.randomElement(using: &generator)! })
++    }
++
++    struct TestResult: Decodable {
++        let ok: Bool
++        let msg: String
++    }
++
+     // MARK: What the host answers after the PIN
+ 
+     struct AutoState: Decodable {
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+index f5566626..8f4dc5fb 100644
+--- a/SideStore/Features/Stocks/StockHost.swift
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -143,6 +143,12 @@ extension Stocks {
+             await Host.shared.spread.load()
+         }
+ 
++        /// KD trades only what is on the list.
++        func changeList(_ operation: String, code: String) async throws {
++            try await Host.shared.send("/api/swing", ["op": operation, "code": code], pinCookie: self.cookie)
++            await Host.shared.spread.load()
++        }
++
+         func lock() {
+             guard let cookie = self.cookie else { return }
+             self.cookie = nil
+@@ -229,6 +235,8 @@ extension Stocks {
+                 UserDefaults.standard.set(NSNumber(value: last), forKey: Self.lastNoticeKey)
+                 self.notices = answer.items.sorted { $0.id > $1.id }
+                 self.noticeError = nil
++                // Bark has shown these already.
++                guard answer.push != true else { return }
+                 for notice in announce.suffix(5) {
+                     await Self.notify(id: "stocks-\(notice.id)", body: notice.text)
+                 }
+diff --git a/SideStore/Features/Stocks/StockHostData.swift b/SideStore/Features/Stocks/StockHostData.swift
+index 4a6de5f5..c2fdc047 100644
+--- a/SideStore/Features/Stocks/StockHostData.swift
++++ b/SideStore/Features/Stocks/StockHostData.swift
+@@ -261,7 +261,11 @@ enum Stocks {
+         let text: String
+     }
+ 
+-    struct Notices: Decodable { let items: [Notice] }
++    struct Notices: Decodable {
++        let items: [Notice]
++        /// The host already pushes them to the phone through Bark.
++        let push: Bool?
++    }
+ 
+     /// The host answers 200 with this when it can't do something yet.
+     struct Problem: Decodable { let error: String? }
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index a27fc56c..775bfa27 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -395,6 +395,9 @@ extension Stocks {
+             }
+             let cfg: Config
+             let kind_names: [String: String]?
++            /// Nil on a host that can't push yet.
++            let bark_on: Bool?
++            let bark_err: String?
+             let today_sent: Int
+             let month_sent: Int
+         }
+diff --git a/SideStore/Features/Stocks/StocksEditScreens.swift b/SideStore/Features/Stocks/StocksEditScreens.swift
+index 241052cb..152b315d 100644
+--- a/SideStore/Features/Stocks/StocksEditScreens.swift
++++ b/SideStore/Features/Stocks/StocksEditScreens.swift
+@@ -204,16 +204,14 @@ extension Stocks {
+         private func add() {
+             let code = self.newCode
+             self.pending = Pending(title: "加入 \(code)？", message: "主機會開始追蹤這檔。如果它在 KD 名單而且通過回測門檻，之後會自動下單。", button: "加入") {
+-                try await Host.shared.send("/api/swing", ["op": "add", "code": code])
++                try await self.session.changeList("add", code: code)
+                 self.newCode = ""
+-                await self.spread.load()
+             }
+         }
+ 
+         private func remove(_ item: Spread.Item) {
+             self.pending = Pending(title: "移除 \(item.name)？", message: "KD 不會再買進這檔，也不再顯示價差。已經持有的請自己留意，移除不會賣出。", button: "移除", isDestructive: true) {
+-                try await Host.shared.send("/api/swing", ["op": "remove", "code": item.code])
+-                await self.spread.load()
++                try await self.session.changeList("remove", code: item.code)
+             }
+         }
+ 
+diff --git a/SideStore/Features/Stocks/StocksMorePages.swift b/SideStore/Features/Stocks/StocksMorePages.swift
+index c05fc6d1..4c6a26ac 100644
+--- a/SideStore/Features/Stocks/StocksMorePages.swift
++++ b/SideStore/Features/Stocks/StocksMorePages.swift
+@@ -359,6 +359,7 @@ extension Stocks {
+         @State private var isAllowed = true
+         @State private var isAdding = false
+         @State private var isShowingNoticeSettings = false
++        @State private var isShowingPush = false
+         @State private var pending: Pending?
+ 
+         var body: some View {
+@@ -372,6 +373,7 @@ extension Stocks {
+             .sheet(isPresented: self.$isShowingNoticeSettings) {
+                 if let sending = self.alerts.answer?.notify { NoticeSettingsView(alerts: self.alerts, sending: sending) }
+             }
++            .sheet(isPresented: self.$isShowingPush) { PushSettingsView(alerts: self.alerts) }
+             .modifier(ConfirmModifier(pending: self.$pending))
+             .task { await Stocks.keepFresh({ await self.load() }) { 60 } }
+         }
+@@ -397,14 +399,24 @@ extension Stocks {
+                         ForEach(self.host.notices.dropFirst(3)) { self.notice($0) }
+                     }
+                 }
+-                Button("傳一則測試通知") { Task { await Host.notify(id: "stocks-test", body: "看到這則，表示通知可以用。") } }
++                Button { self.isShowingPush = true } label: {
++                    LabeledContent("App 關掉也收得到（Bark）", value: self.isPushing ? "已開啟" : "未開啟")
++                }
++                if let error = self.alerts.answer?.notify?.bark_err, !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.orange) }
++                if !self.isPushing {
++                    Button("傳一則測試通知") { Task { await Host.notify(id: "stocks-test", body: "看到這則，表示通知可以用。") } }
++                }
+             } header: {
+                 Text("通知")
+             } footer: {
+-                Text("App 留在背景時，大約每分鐘檢查一次並跳通知。把 App 滑掉、手機重開機，或 iOS 收回資源後就會停止，要再打開 App。重要通知請保留 LINE。")
++                Text(self.isPushing
++                    ? "主機會透過 Bark 推播，隨身匣不用開著，也不會再重複跳。"
++                    : "App 留在背景時，大約每分鐘檢查一次並跳通知。把 App 滑掉、手機重開機，或 iOS 收回資源後就會停止，要再打開 App。重要通知請保留 LINE。")
+             }
+         }
+ 
++        private var isPushing: Bool { self.alerts.answer?.notify?.bark_on == true }
++
+         private func notice(_ notice: Notice) -> some View {
+             VStack(alignment: .leading, spacing: 4) {
+                 Text(notice.at).font(.footnote).foregroundStyle(.secondary)
+diff --git a/SideStore/Features/Stocks/StocksPushScreen.swift b/SideStore/Features/Stocks/StocksPushScreen.swift
+new file mode 100644
+index 00000000..cde34f28
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksPushScreen.swift
+@@ -0,0 +1,144 @@
++//
++//  StocksPushScreen.swift
++//
++//  Notices that arrive while this app is closed. A free Apple ID can't receive pushes, so the host
++//  sends them to the Bark app instead, encrypted with a key that only the host and the phone have.
++//
++
++import SwiftUI
++
++@available(iOS 17.0, *)
++extension Stocks {
++    struct PushSettingsView: View {
++        @ObservedObject var alerts: Remote<Alerts>
++        @Environment(\.dismiss) private var dismiss
++        @State private var address = ""
++        @State private var secret = Stocks.newBarkSecret()
++        @State private var isSettingUp = false
++        @State private var isCopied = false
++        @State private var isBusy = false
++        @State private var message: String?
++        @State private var pending: Pending?
++
++        private var isOn: Bool { self.alerts.answer?.notify?.bark_on == true }
++
++        var body: some View {
++            NavigationStack {
++                Form {
++                    if self.alerts.answer?.notify?.bark_on == nil {
++                        Section { Text("主機還沒有這個功能，需要先更新主機程式。").foregroundStyle(.orange) }
++                    } else if self.isOn && !self.isSettingUp {
++                        self.testSection
++                        self.manageSection
++                    } else {
++                        self.setUpSections
++                    }
++                }
++                .navigationTitle("Bark 推播")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++                .modifier(ConfirmModifier(pending: self.$pending))
++                .task { await self.alerts.load() }
++            }
++        }
++
++        // MARK: Test
++
++        private var testSection: some View {
++            Section {
++                Button("馬上傳一則") { self.test(delay: 0) }.disabled(self.isBusy)
++                Button("10 秒後再傳（先把 App 滑掉）") { self.test(delay: 10) }.disabled(self.isBusy)
++                if let message = self.message { Text(message).font(.subheadline) }
++            } header: {
++                Text("測試")
++            } footer: {
++                Text("看到「台股　測試成功」就是可以用。\n顯示「Decryption Failed」：Bark 裡的加密金鑰或設定不對，請重新設定。\n什麼都沒跳：到 iPhone 的「設定 → 通知 → Bark」允許通知，並確認沒有開專注模式。")
++            }
++        }
++
++        private func test(delay: Int) {
++            self.run {
++                let (data, _) = try await Host.shared.send("/api/notify/bark_test", ["delay": delay])
++                guard let result = try? JSONDecoder().decode(TestResult.self, from: data) else { throw HostError.unreadable }
++                guard result.ok else { throw HostError.refused(result.msg) }
++                self.message = delay > 0 ? "主機會在 \(delay) 秒後傳送。現在把隨身匣滑掉，等通知跳出來。" : "主機已經送出，幾秒內應該會跳出來。"
++            }
++        }
++
++        private var manageSection: some View {
++            Section {
++                Button("重新設定") {
++                    self.secret = Stocks.newBarkSecret()
++                    self.isCopied = false
++                    self.message = nil
++                    self.isSettingUp = true
++                }
++                Button("關閉 Bark 推播", role: .destructive) {
++                    self.pending = Pending(title: "關閉 Bark 推播？", message: "主機會刪除推播金鑰。之後隨身匣要留在背景才會跳通知，LINE 不受影響。", button: "關閉", isDestructive: true) {
++                        try await Host.shared.send("/api/notify/config", ["bark": "", "bark_key": ""])
++                        await self.alerts.load()
++                    }
++                }
++            }
++        }
++
++        // MARK: Set up
++
++        @ViewBuilder private var setUpSections: some View {
++            Section {
++                Link("到 App Store 安裝 Bark", destination: URL(string: "https://apps.apple.com/app/id1403753865")!)
++                Text("安裝後打開 Bark，允許通知。").font(.subheadline)
++            } header: {
++                Text("1. 安裝 Bark（免費）")
++            }
++            Section {
++                Text(self.secret).font(.footnote.monospaced()).textSelection(.enabled)
++                Button(self.isCopied ? "已複製" : "複製加密金鑰") {
++                    // Not to other devices, and gone after ten minutes.
++                    UIPasteboard.general.setItems([["public.utf8-plain-text": self.secret]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
++                    self.isCopied = true
++                }
++            } header: {
++                Text("2. 設定加密")
++            } footer: {
++                Text("在 Bark 首頁找到「推送加密」，按加密設定：演算法選 AES256、模式選 CBC、Padding 選 pkcs7，把金鑰貼到 Key，按完成。這樣 Bark 和 Apple 的伺服器都看不到通知內容。")
++            }
++            Section {
++                TextField("https://api.day.app/…", text: self.$address).autocorrectionDisabled().textInputAutocapitalization(.never)
++                PasteButton(payloadType: String.self) { items in
++                    Task { @MainActor in self.address = items.first ?? "" }
++                }
++                Button("儲存並傳一則測試") { self.save() }.disabled(self.address.isEmpty || self.isBusy)
++                if let message = self.message { Text(message).foregroundStyle(.orange) }
++            } header: {
++                Text("3. 貼上 Bark 的測試網址")
++            } footer: {
++                Text("在 Bark 首頁複製任一個測試網址，貼到這裡。只會取出裡面的推播金鑰，存在你的主機。")
++            }
++        }
++
++        private func save() {
++            guard let device = Stocks.barkDevice(self.address) else {
++                self.message = "這不是 Bark 的網址。要以 https://api.day.app/ 開頭。"
++                return
++            }
++            self.run {
++                try await Host.shared.send("/api/notify/config", ["bark": device, "bark_key": self.secret])
++                await self.alerts.load()
++                guard self.isOn else { throw HostError.refused("主機沒有存下設定，請再試一次。") }
++                self.address = ""
++                self.isSettingUp = false
++                self.test(delay: 0)
++            }
++        }
++
++        private func run(_ work: @escaping @MainActor () async throws -> Void) {
++            self.isBusy = true
++            self.message = nil
++            Task {
++                do { try await work() } catch { self.message = Host.describe(error) }
++                self.isBusy = false
++            }
++        }
++    }
++}

@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上十三處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上十四處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -20,6 +20,7 @@
 11. `patches/SideStore-stocks-layout.patch`：台股持股列改成名稱獨占一行，不再截斷；主機回應等待時間由 20 秒改為 40 秒。
 12. `patches/SideStore-stocks-pages.patch`：台股加上風向、定投和更多（到價提醒、主機狀態）頁，KD 頁加上委託、快金叉與下一步；可用 Face ID 鎖住、隱藏金額，連不到主機時顯示上次的資料。「功能」頁顯示簽章剩餘天數，到期提醒改成中文並提早到兩天前。「求職」先移除。
 13. `patches/SideStore-stocks-edits.patch`：台股可修改主機設定。會影響下單的（KD 與定投開關、每檔金額與賣法、買進上限、價差清單）每次要輸入主機的 PIN，送出前顯示「原本 → 改成」；PIN 不儲存，離開頁面就請主機重新上鎖。到價提醒、通知設定、手續費折數和同步庫存不需要 PIN。「看房」先移除。
+14. `patches/SideStore-stocks-push.patch`：台股通知可由主機透過 Bark App 推播，隨身匣不用開著。內容用 AES-256 加密，金鑰只在主機和手機；有立即與延遲 10 秒兩種測試。價差清單的修改也帶上 PIN。
 
 ## 發佈新版
 

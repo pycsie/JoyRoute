@@ -252,6 +252,14 @@ func testStockEdits() throws {
     let patch = notice.patch(to: changed)
     check("notices: only what changed is sent", Set(patch.keys) == ["kinds", "send_to"] && patch["kinds"] as? [String: Bool] == ["big": true])
 
+    check("Bark: the phone's key from its address", S.barkDevice(" https://api.day.app/F5u42Bd3HyW8KxkUqo2gRA/Title/Body?sound=x\n") == "F5u42Bd3HyW8KxkUqo2gRA"
+        && S.barkDevice("F5u42Bd3HyW8KxkUqo2gRA") == "F5u42Bd3HyW8KxkUqo2gRA")
+    check("Bark: any other address is refused", S.barkDevice("https://example.com/F5u42Bd3HyW8KxkUqo2gRA/") == nil && S.barkDevice("http://api.day.app/F5u42Bd3HyW8KxkUqo2gRA/") == nil
+        && S.barkDevice("https://api.day.app/") == nil && S.barkDevice("") == nil)
+    let secret = S.newBarkSecret()
+    check("Bark: a new secret each time", secret.range(of: "^[A-Za-z0-9]{32}$", options: .regularExpression) != nil && secret != S.newBarkSecret())
+    try check("Bark: an older host says nothing about pushes", JSONDecoder().decode(S.Notices.self, from: Data(#"{"items":[]}"#.utf8)).push == nil)
+
     let state = try JSONDecoder().decode(S.AutoState.self, from: Data(#"{"cfg":{"enabled":true,"mode":"live","per_month_max":60000,"per_day_max":30000,"plans":{}},"month":null}"#.utf8))
     check("auto-invest state", state.isLive && state.limits == limits)
 }
