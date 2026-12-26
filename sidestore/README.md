@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上七處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上八處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -14,6 +14,11 @@
 5. `patches/SideStore-features.patch`：第一個分頁改成「功能」，News 移到該頁最下面。各功能點進去才載入、分開存檔、可個別停用；功能開著時 App 閃退，下次開啟會自動停用它。另外，剛開啟 App 還在接通隧道時會先等待並顯示「連線準備中」，不再回報找不到配對檔。
 6. `patches/SideStore-joyroute.patch`：把 JoyRoute 併入「功能」頁。Rust 核心（`core/`）做成內嵌的 `JoyRouteCore.framework`，第一次打開模擬定位時才載入。隧道和配對檔與續簽共用，不再使用 51830；模擬進行中不會自動續簽。
 7. `patches/SideStore-stocks.patch`：台股記帳。持股分短線與長期，記買賣、股利、配股與分割，算均價和損益，可設買賣價位。現價自行輸入；資料只存在手機，可匯出備份。
+8. `patches/SideStore-app-update.patch`：App 顯示名稱改為「隨身匣」並換圖示（Bundle ID 不變）。「功能」頁可檢查 GitHub Releases、核對 SHA-256 後交給 My Apps 安裝；不會自動安裝，也不再列出官方 SideStore 的更新。
+
+## 發佈新版
+
+調高 `.github/workflows/all-in-one.yml` 的 `AIO_BUILD`，並更新 `sidestore/RELEASE_NOTES.md`，推送後編譯成功就會建立公開的 `aio-<版本>` Release。
 
 登入修正的做法參考 [SideInstaller](https://github.com/FrizzleM/SideInstaller) 2.7.1 的公開說明，程式碼是另外寫的。
 

@@ -17,11 +17,15 @@ jobs:
         runner: [macos-latest, xcode-27]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      contents: write
     env:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
       SIDESIGN_COMMIT: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
       MINIMUXER_COMMIT: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
-      VERSION: 0.7.0-login.5+452e5f9
+      VERSION: 0.7.0-login.6+452e5f9
+      # Raise this together with sidestore/RELEASE_NOTES.md to publish a new version.
+      AIO_BUILD: "6"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,6 +52,8 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-features.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-joyroute.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-app-update.patch"
+          /usr/libexec/PlistBuddy -c "Set :AllInOneBuild $AIO_BUILD" AltStore/Info.plist
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign-client-info.patch"
@@ -63,7 +69,8 @@ jobs:
         run: |
           swiftc -o policy-tests src/SideStore/AutoRefresh/AutoRefreshPolicy.swift \
             src/SideStore/Features/FeatureGuard.swift src/SideStore/Features/FeatureStore.swift \
-            src/SideStore/Features/Stocks/StockLedger.swift ours/sidestore/tests/main.swift
+            src/SideStore/Features/Stocks/StockLedger.swift \
+            src/SideStore/AppUpdate/AppRelease.swift ours/sidestore/tests/main.swift
           ./policy-tests
       - run: brew install ldid xcbeautify
       - name: Test the location core
@@ -110,6 +117,8 @@ jobs:
           grep -qF "[AutoRefresh] decision:" strings.txt
           grep -qF "Features.disabledAfterCrash" strings.txt
           grep -qF "<MacBookPro18,3> <Mac OS X;26.6;25F84>" strings.txt
+          test "$(/usr/libexec/PlistBuddy -c "Print AllInOneBuild" "$app/Info.plist")" = "$AIO_BUILD"
+          /usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" "$app/Info.plist"
           test -x "$app/Frameworks/JoyRouteCore.framework/JoyRouteCore"
           grep -qF "Frameworks/JoyRouteCore.framework/JoyRouteCore" strings.txt
           ! otool -L "$app/SideStore" | grep -q JoyRouteCore
@@ -128,3 +137,14 @@ jobs:
           name: build-log-${{ matrix.runner }}
           path: src/build/logs/build.log
           if-no-files-found: ignore
+      # The app offers the newest release as an update. Whichever Mac is first publishes it.
+      - name: Publish this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "aio-$AIO_BUILD" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "aio-$AIO_BUILD is already published"; exit 0
+          fi
+          cp src/SideStore.ipa AllInOne.ipa
+          gh release create "aio-$AIO_BUILD" AllInOne.ipa --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --latest --title "隨身匣 $AIO_BUILD" --notes-file ours/sidestore/RELEASE_NOTES.md

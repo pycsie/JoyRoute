@@ -1,4 +1,4 @@
-// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockLedger.swift main.swift && ./main
+// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockLedger.swift AppRelease.swift main.swift && ./main
 import Foundation
 
 typealias P = AutoRefreshPolicy
@@ -153,5 +153,26 @@ func testStocks() throws {
     check("numbers", S.decimal("1,234.5") == d("1234.5") && S.decimal("12abc") == nil && S.decimal("") == nil && S.decimal("1.2.3") == nil)
 }
 try testStocks()
+
+// MARK: AppRelease
+
+func testReleases() {
+    let hash = String(repeating: "ab", count: 32)
+    func json(tag: String = "aio-7", name: String = "AllInOne.ipa", digest: String = "\"sha256:\(String(repeating: "ab", count: 32))\"",
+              url: String = "https://github.com/pycsie/JoyRoute/releases/download/aio-7/AllInOne.ipa") -> Data {
+        Data("""
+        {"tag_name":"\(tag)","body":"notes\\n","assets":[{"name":"other.txt","size":1,"digest":null,"browser_download_url":"x"},
+        {"name":"\(name)","size":123,"digest":\(digest),"browser_download_url":"\(url)"}]}
+        """.utf8)
+    }
+    let release = try? AppRelease(json: json())
+    check("a release is read", release?.build == 7 && release?.notes == "notes" && release?.size == 123 && release?.sha256 == hash)
+    check("another kind of tag is refused", (try? AppRelease(json: json(tag: "v1.2"))) == nil)
+    check("no app file", (try? AppRelease(json: json(name: "JoyRoute.ipa"))) == nil)
+    check("no checksum", (try? AppRelease(json: json(digest: "null"))) == nil)
+    check("a file from elsewhere is refused", (try? AppRelease(json: json(url: "https://example.com/AllInOne.ipa"))) == nil)
+    check("not JSON", (try? AppRelease(json: Data("<html>".utf8))) == nil)
+}
+testReleases()
 
 exit(failed == 0 ? 0 : 1)
