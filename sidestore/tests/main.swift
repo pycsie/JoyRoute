@@ -1,4 +1,4 @@
-// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockHostData.swift StockPagesData.swift AppRelease.swift main.swift && ./main
+// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockHostData.swift StockPagesData.swift StockEdits.swift AppRelease.swift main.swift && ./main
 import Foundation
 
 typealias P = AutoRefreshPolicy
@@ -207,6 +207,55 @@ func testStockPages() throws {
     try check("the host's own message", read(S.Problem.self, #"{"error":"選股資料還沒好"}"#).error == "選股資料還沒好" && read(S.Problem.self, #"{"rows":[]}"#).error == nil)
 }
 try testStockPages()
+
+func testStockEdits() throws {
+    typealias S = Stocks
+    func refused(_ body: () throws -> Void) -> Bool { do { try body(); return false } catch { return error is S.InvalidEntry } }
+
+    let limits = S.Limits(month: 60_000, day: 30_000)
+    check("limits: what changes", limits.changes(to: S.Limits(month: 50_000, day: 30_000)).map(\.text) == ["每月上限：60,000 元 → 50,000 元"])
+    check("limits: nothing changed", limits.changes(to: limits).isEmpty)
+    try S.Limits(month: 200_000, day: 1000).validate()
+    check("limits: out of range", refused { try S.Limits(month: 201_000, day: 1000).validate() } && refused { try S.Limits(month: 5, day: 5).validate() })
+    check("limits: a day can't exceed the month", refused { try S.Limits(month: 10_000, day: 11_000).validate() })
+    check("limits: thousands only", refused { try S.Limits(month: 60_500, day: 1000).validate() })
+
+    let config = try JSONDecoder().decode(S.Spread.Trading.Config.self, from: Data("""
+    {"tp":4.0,"half":0,"half_by":{"9998":2.5},"avg_levels":[7],"enabled":true,"amount":50000,"etf":{"006208":100000},"per_amount":{"9998":150000},"force_rule":{"9998":"kd_tp"},"force":["9999"],"exclude":["1"]}
+    """.utf8))
+    let old = config.setting("9998")
+    check("KD: the settings of a stock", old == S.StockSetting(amount: 150_000, rule: "kd_tp", half: 2.5, ignoresBacktest: false))
+    check("KD: the defaults", config.setting("9999") == S.StockSetting(amount: 50_000, rule: "auto", half: 0, ignoresBacktest: true) && config.setting("006208").amount == 100_000)
+    var new = old
+    check("KD: nothing to send", Array((old.patch(to: new, code: "9998")["stock"] as! [String: Any]).keys) == ["code"])
+    new.amount = 100_000; new.half = 0
+    check("KD: what changes", old.changes(to: new).map(\.text) == ["每份金額：150,000 元 → 100,000 元", "先賣一半：漲 2.5% 先賣一半 → 不先賣"])
+    let stock = old.patch(to: new, code: "9998")["stock"] as! [String: Any]
+    check("KD: only what changed is sent", Set(stock.keys) == ["code", "amount", "half"] && stock["amount"] as? Int == 100_000 && stock["half"] as? Double == 0)
+    try new.validate()
+    new.amount = 1_000_000
+    check("KD: too much", refused { try new.validate() })
+    new.amount = 100_500
+    check("KD: thousands only", refused { try new.validate() })
+
+    let alert = try S.alertPatch(code: " 00631l ", kind: "below", value: 10.5, note: "n", once: true)
+    check("alert", alert["code"] as? String == "00631L" && alert["value"] as? Double == 10.5 && alert["action"] as? String == "add")
+    check("alert: bad code or value", refused { _ = try S.alertPatch(code: "abc", kind: "below", value: 1, note: "", once: true) }
+        && refused { _ = try S.alertPatch(code: "9998", kind: "below", value: nil, note: "", once: true) }
+        && refused { _ = try S.alertPatch(code: "9998", kind: "drop_day", value: 91, note: "", once: true) })
+    try check("alert: a year's average needs no value", S.alertPatch(code: "9998", kind: "cross_ma240", value: nil, note: "", once: false)["value"] as? Double == 0)
+
+    let notice = S.NoticeSetting(kinds: ["big": false, "sys": true], isLimited: true, from: "09:00", to: "13:35", dailyCap: 10, monthlyCap: 180)
+    var changed = notice
+    check("notices: nothing changed", notice.patch(to: changed).isEmpty)
+    changed.kinds["big"] = true; changed.to = "14:00"
+    let patch = notice.patch(to: changed)
+    check("notices: only what changed is sent", Set(patch.keys) == ["kinds", "send_to"] && patch["kinds"] as? [String: Bool] == ["big": true])
+
+    let state = try JSONDecoder().decode(S.AutoState.self, from: Data(#"{"cfg":{"enabled":true,"mode":"live","per_month_max":60000,"per_day_max":30000,"plans":{}},"month":null}"#.utf8))
+    check("auto-invest state", state.isLive && state.limits == limits)
+}
+try testStockEdits()
 
 // MARK: AppRelease
 

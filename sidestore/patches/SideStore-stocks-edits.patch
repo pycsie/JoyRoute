@@ -1,0 +1,1142 @@
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index f6ef4991..a86c89aa 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -9,7 +9,6 @@ import SwiftUI
+ enum PersonalFeature: String, CaseIterable, Identifiable {
+     case joyroute
+     case stocks
+-    case house
+ 
+     var id: String { self.rawValue }
+ 
+@@ -17,7 +16,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         switch self {
+         case .joyroute: return "模擬定位"
+         case .stocks:   return "台股"
+-        case .house:    return "看房"
+         }
+     }
+ 
+@@ -25,7 +23,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         switch self {
+         case .joyroute: return "定點、搖桿與路線"
+         case .stocks:   return "資產、KD、風向與定投"
+-        case .house:    return "物件紀錄與比較"
+         }
+     }
+ 
+@@ -33,7 +30,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         switch self {
+         case .joyroute: return "location.fill"
+         case .stocks:   return "chart.line.uptrend.xyaxis"
+-        case .house:    return "house.fill"
+         }
+     }
+ 
+@@ -41,7 +37,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         switch self {
+         case .joyroute: return .teal
+         case .stocks:   return .red
+-        case .house:    return .orange
+         }
+     }
+ 
+@@ -52,27 +47,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+             return JoyRoute.makeView()
+         case .stocks:
+             return Stocks.makeView()
+-        case .house:
+-            return AnyView(FeaturePlaceholderView(feature: self))
+         }
+     }
+ }
+-
+-struct FeaturePlaceholderView: View {
+-    let feature: PersonalFeature
+-
+-    var body: some View {
+-        VStack(spacing: 12) {
+-            Image(systemName: self.feature.icon)
+-                .font(.system(size: 44))
+-                .foregroundColor(self.feature.color)
+-                .accessibilityHidden(true)
+-            Text("尚未完成").font(.title2.bold())
+-            Text("這裡之後會放：\(self.feature.subtitle)。")
+-                .foregroundColor(.secondary)
+-                .multilineTextAlignment(.center)
+-        }
+-        .padding(32)
+-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+-    }
+-}
+diff --git a/SideStore/Features/Stocks/StockEdits.swift b/SideStore/Features/Stocks/StockEdits.swift
+new file mode 100644
+index 00000000..0c20b62f
+--- /dev/null
++++ b/SideStore/Features/Stocks/StockEdits.swift
+@@ -0,0 +1,150 @@
++//
++//  StockEdits.swift
++//
++//  Changes to the host's settings: what may be entered, and how it reads before it is sent.
++//  Foundation only, so it can be tested without the app. The host checks everything again.
++//
++
++import Foundation
++
++extension Stocks {
++    /// One value before and after.
++    struct Change: Equatable {
++        let title: String
++        let from: String
++        let to: String
++        var text: String { "\(self.title)：\(self.from) → \(self.to)" }
++    }
++
++    struct InvalidEntry: LocalizedError, Equatable {
++        let errorDescription: String?
++        init(_ text: String) { self.errorDescription = text }
++    }
++
++    // MARK: Auto-invest limits
++
++    struct Limits: Equatable {
++        var month: Int
++        var day: Int
++
++        func validate() throws {
++            guard (10_000...200_000).contains(self.month), self.month % 1000 == 0 else { throw InvalidEntry("每月上限要在 1 萬到 20 萬之間，以千元為單位。") }
++            guard (1000...self.month).contains(self.day), self.day % 1000 == 0 else { throw InvalidEntry("每日上限要在 1 千元到每月上限之間，以千元為單位。") }
++        }
++
++        func changes(to new: Limits) -> [Change] {
++            var changes = [Change]()
++            if new.month != self.month { changes.append(Change(title: "每月上限", from: yuan(self.month), to: yuan(new.month))) }
++            if new.day != self.day { changes.append(Change(title: "每日上限", from: yuan(self.day), to: yuan(new.day))) }
++            return changes
++        }
++    }
++
++    static func yuan(_ value: Int) -> String {
++        let formatter = NumberFormatter()
++        formatter.numberStyle = .decimal
++        formatter.locale = Locale(identifier: "en_US")
++        return (formatter.string(from: NSNumber(value: value)) ?? "\(value)") + " 元"
++    }
++
++    // MARK: KD, per stock
++
++    struct StockSetting: Equatable {
++        static let rules = [("auto", "每天自動挑"), ("kd_tp", "賺到停利就賣"), ("kd_hold", "抱到死叉")]
++
++        var amount: Int
++        var rule: String
++        var half: Double
++        var ignoresBacktest: Bool
++
++        func validate() throws {
++            guard (10_000...300_000).contains(self.amount), self.amount % 1000 == 0 else { throw InvalidEntry("每份金額要在 1 萬到 30 萬之間，以千元為單位。") }
++            guard (0...10).contains(self.half) else { throw InvalidEntry("先賣一半要在 0 到 10% 之間。") }
++        }
++
++        func changes(to new: StockSetting) -> [Change] {
++            func name(_ rule: String) -> String { Self.rules.first { $0.0 == rule }?.1 ?? rule }
++            func half(_ value: Double) -> String { value > 0 ? "漲 \(plain(value))% 先賣一半" : "不先賣" }
++            var changes = [Change]()
++            if new.amount != self.amount { changes.append(Change(title: "每份金額", from: yuan(self.amount), to: yuan(new.amount))) }
++            if new.rule != self.rule { changes.append(Change(title: "賣法", from: name(self.rule), to: name(new.rule))) }
++            if new.half != self.half { changes.append(Change(title: "先賣一半", from: half(self.half), to: half(new.half))) }
++            if new.ignoresBacktest != self.ignoresBacktest {
++                changes.append(Change(title: "長期回測門檻", from: self.ignoresBacktest ? "不看" : "要看", to: new.ignoresBacktest ? "不看" : "要看"))
++            }
++            return changes
++        }
++
++        /// Only what changed, so that a setting changed elsewhere in the meantime stays.
++        func patch(to new: StockSetting, code: String) -> [String: Any] {
++            var stock: [String: Any] = ["code": code]
++            if new.amount != self.amount { stock["amount"] = new.amount }
++            if new.rule != self.rule { stock["rule"] = new.rule }
++            if new.half != self.half { stock["half"] = new.half }
++            if new.ignoresBacktest != self.ignoresBacktest { stock["force"] = new.ignoresBacktest }
++            return ["stock": stock]
++        }
++    }
++
++    // MARK: Alerts
++
++    /// The host's kinds of price alert.
++    static let alertKinds = [
++        ("below", "跌到 X 元以下"), ("above", "漲到 X 元以上"),
++        ("drop_day", "當日跌幅達 X%"), ("rise_day", "當日漲幅達 X%"), ("drop_peak", "從高點回檔 X%"),
++        ("below_ma240", "跌到年線下 X%"), ("above_ma240", "漲到年線上 X%"),
++        ("near_ylow", "接近一年低點 X% 以內"), ("near_yhigh", "接近一年高點 X% 以內"), ("cross_ma240", "站上年線"),
++    ]
++
++    static func alertPatch(code: String, kind: String, value: Double?, note: String, once: Bool) throws -> [String: Any] {
++        let code = code.trimmingCharacters(in: .whitespaces).uppercased()
++        guard Self.isStockCode(code) else { throw InvalidEntry("股票代號格式不對。") }
++        let value = kind == "cross_ma240" ? 0 : (value ?? 0)
++        guard value > 0 || kind == "cross_ma240" else { throw InvalidEntry("數值要大於 0。") }
++        guard value <= 90 || kind == "below" || kind == "above" else { throw InvalidEntry("百分比不能超過 90。") }
++        return ["action": "add", "code": code, "kind": kind, "value": value, "note": note, "once": once]
++    }
++
++    /// Four to six digits, and a letter for some funds.
++    static func isStockCode(_ text: String) -> Bool {
++        text.range(of: "^[0-9]{4,6}[A-Z]?$", options: .regularExpression) != nil
++    }
++
++    // MARK: Notices
++
++    struct NoticeSetting: Equatable {
++        var kinds: [String: Bool]
++        /// Only between `from` and `to`, on weekdays.
++        var isLimited: Bool
++        var from: String
++        var to: String
++        var dailyCap: Int
++        var monthlyCap: Int
++
++        func patch(to new: NoticeSetting) -> [String: Any] {
++            var patch = [String: Any]()
++            let kinds = new.kinds.filter { self.kinds[$0.key] != $0.value }
++            if !kinds.isEmpty { patch["kinds"] = kinds }
++            if new.isLimited != self.isLimited { patch["quiet"] = new.isLimited }
++            if new.from != self.from { patch["send_from"] = new.from }
++            if new.to != self.to { patch["send_to"] = new.to }
++            if new.dailyCap != self.dailyCap { patch["daily_cap"] = new.dailyCap }
++            if new.monthlyCap != self.monthlyCap { patch["monthly_cap"] = new.monthlyCap }
++            return patch
++        }
++    }
++
++    // MARK: What the host answers after the PIN
++
++    struct AutoState: Decodable {
++        struct Config: Decodable {
++            let enabled: Bool
++            let mode: String
++            let per_month_max: Double
++            let per_day_max: Double
++        }
++        let cfg: Config
++        var isLive: Bool { self.cfg.mode == "live" }
++        var limits: Limits { Limits(month: Int(self.cfg.per_month_max), day: Int(self.cfg.per_day_max)) }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+index 7aee2b3e..f5566626 100644
+--- a/SideStore/Features/Stocks/StockHost.swift
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -19,7 +19,7 @@ extension Stocks {
+     }
+ 
+     enum HostError: LocalizedError {
+-        case noAddress, token, notSupported, status(Int), unreadable
++        case noAddress, token, notSupported, status(Int), unreadable, refused(String), unknownResult
+ 
+         var errorDescription: String? {
+             switch self {
+@@ -27,6 +27,8 @@ extension Stocks {
+             case .token:            return "存取碼不對。請到設定貼上最新的網址。"
+             case .notSupported:     return "主機還沒有這個功能，需要先更新主機程式。"
+             case .status(let code): return "主機回應異常（\(code)）。主機可能正在重新啟動，請稍後再試。"
++            case .refused(let text): return text
++            case .unknownResult:    return "連線中斷，不確定有沒有改成功。請重新整理，看目前的設定再決定要不要重做。"
+             case .unreadable:       return "看不懂主機回傳的資料。主機網址可能已經換了，或版本不同。"
+             }
+         }
+@@ -106,6 +108,55 @@ extension Stocks {
+         }
+     }
+ 
++    /// The settings that affect orders. Open only while its screen is: the PIN is never kept,
++    /// and the host is told to lock again when the screen closes.
++    @MainActor
++    final class TradeSession: ObservableObject {
++        @Published private(set) var state: AutoState?
++        private var cookie: String?
++
++        func unlock(pin: String) async throws {
++            let (data, response) = try await Host.shared.send("/api/autobuy/unlock", ["pin": pin])
++            let fields = response.allHeaderFields as? [String: String] ?? [:]
++            guard let url = response.url,
++                  let session = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url).first(where: { $0.name == "twm_auto" }),
++                  let state = try? JSONDecoder().decode(AutoState.self, from: data) else { throw HostError.unreadable }
++            self.cookie = "twm_auto=" + session.value
++            self.state = state
++        }
++
++        func setLimits(_ limits: Limits) async throws {
++            try await self.changeAuto("/api/autobuy/limits", ["month": limits.month, "day": limits.day])
++        }
++
++        func setAutoInvest(isOn: Bool) async throws {
++            try await self.changeAuto("/api/autobuy/enable", ["on": isOn])
++        }
++
++        func setKD(isOn: Bool) async throws {
++            try await Host.shared.send("/api/kdtrade", ["enabled": isOn], pinCookie: self.cookie)
++            await Host.shared.spread.load()
++        }
++
++        func setStock(_ code: String, from old: StockSetting, to new: StockSetting) async throws {
++            try await Host.shared.send("/api/kdtrade", old.patch(to: new, code: code), pinCookie: self.cookie)
++            await Host.shared.spread.load()
++        }
++
++        func lock() {
++            guard let cookie = self.cookie else { return }
++            self.cookie = nil
++            self.state = nil
++            Task { _ = try? await Host.shared.send("/api/autobuy/lock", [:], pinCookie: cookie) }
++        }
++
++        private func changeAuto(_ path: String, _ body: [String: Any]) async throws {
++            let (data, _) = try await Host.shared.send(path, body, pinCookie: self.cookie)
++            guard let state = try? JSONDecoder().decode(AutoState.self, from: data) else { throw HostError.unreadable }
++            self.state = state
++        }
++    }
++
+     @MainActor
+     final class Host: ObservableObject {
+         static let shared = Host()
+@@ -209,6 +260,38 @@ extension Stocks {
+             }
+         }
+ 
++        /// Sends a change, once. The host's own words come back when it refuses.
++        @discardableResult
++        func send(_ path: String, _ body: [String: Any], pinCookie: String? = nil) async throws -> (data: Data, response: HTTPURLResponse) {
++            guard let address = self.address else { throw HostError.noAddress }
++            var request = address.request(path)
++            request.httpMethod = "POST"
++            request.httpBody = try JSONSerialization.data(withJSONObject: body)
++            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
++            if let pinCookie { request.setValue(pinCookie, forHTTPHeaderField: "Cookie") }
++
++            let answer: (Data, URLResponse)
++            do {
++                answer = try await Self.changes.data(for: request)
++            } catch {
++                throw HostError.unknownResult
++            }
++            guard let response = answer.1 as? HTTPURLResponse else { throw HostError.unreadable }
++            guard response.statusCode == 200 else {
++                if let message = (try? JSONDecoder().decode(Problem.self, from: answer.0))?.error { throw HostError.refused(message) }
++                throw response.statusCode == 401 ? HostError.token : HostError.status(response.statusCode)
++            }
++            return (answer.0, response)
++        }
++
++        /// Keeps no cookies, so the PIN's session lives only in `TradeSession`.
++        private static let changes: URLSession = {
++            let configuration = URLSessionConfiguration.ephemeral
++            configuration.httpShouldSetCookies = false
++            configuration.httpCookieAcceptPolicy = .never
++            return URLSession(configuration: configuration)
++        }()
++
+         static func describe(_ error: Error) -> String {
+             guard error is URLError else { return error.localizedDescription }
+             return "連不到主機。可能是網路不通，或主機重新啟動後換了網址；換了的話請到設定貼上新的。\n（\(error.localizedDescription)）"
+diff --git a/SideStore/Features/Stocks/StockHostData.swift b/SideStore/Features/Stocks/StockHostData.swift
+index b12c051e..4a6de5f5 100644
+--- a/SideStore/Features/Stocks/StockHostData.swift
++++ b/SideStore/Features/Stocks/StockHostData.swift
+@@ -131,9 +131,10 @@ enum Stocks {
+         let updated: String?
+         let quote: Quote?
+         let sync: Sync?
++        let fee_disc: Double?
+         let kd: KD?
+ 
+-        enum CodingKeys: String, CodingKey { case rows, summary, risks, updated, quote, sync, kd = "kdt" }
++        enum CodingKeys: String, CodingKey { case rows, summary, risks, updated, quote, sync, fee_disc, kd = "kdt" }
+         init(from decoder: Decoder) throws {
+             let c = try decoder.container(keyedBy: CodingKeys.self)
+             self.rows = try c.decode([Row].self, forKey: .rows)
+@@ -142,6 +143,7 @@ enum Stocks {
+             self.updated = try? c.decodeIfPresent(String.self, forKey: .updated)
+             self.quote = try? c.decodeIfPresent(Quote.self, forKey: .quote)
+             self.sync = try? c.decodeIfPresent(Sync.self, forKey: .sync)
++            self.fee_disc = try? c.decodeIfPresent(Double.self, forKey: .fee_disc)
+             self.kd = try? c.decodeIfPresent(KD.self, forKey: .kd)
+         }
+ 
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index af8cd56c..a27fc56c 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -95,6 +95,21 @@ extension Stocks {
+                 let half: Double?
+                 let half_by: [String: Double]?
+                 let avg_levels: [Double]?
++                let enabled: Bool?
++                let amount: Double?
++                let etf: [String: Double]?
++                let per_amount: [String: Double]?
++                let force_rule: [String: String]?
++                let force: [String]?
++
++                func setting(_ code: String) -> StockSetting {
++                    StockSetting(
++                        amount: Int(self.etf?[code] ?? self.per_amount?[code] ?? self.amount ?? 0),
++                        rule: self.force_rule?[code] ?? "auto",
++                        half: self.half_by?[code] ?? 0,
++                        ignoresBacktest: self.force?.contains(code) == true
++                    )
++                }
+             }
+             struct Position: Decodable, Identifiable {
+                 let code: String
+@@ -161,6 +176,9 @@ extension Stocks {
+         let items: [Item]
+         let kdt: Trading?
+ 
++        /// The stocks that KD trades or only reminds of.
++        var tradable: [Item] { self.items.filter { $0.kdx?.auto == "auto" || $0.kdx?.auto == "remind" } }
++
+         /// Below 30 and within 5% of a golden cross, nearest first.
+         var nearCross: [Item] {
+             self.items.filter { item in
+@@ -354,7 +372,8 @@ extension Stocks {
+     // MARK: Alerts and system
+ 
+     struct Alerts: Decodable {
+-        struct Item: Decodable {
++        struct Item: Decodable, Identifiable {
++            let id: String
+             let code: String
+             let name: String?
+             let rule: String
+@@ -364,8 +383,18 @@ extension Stocks {
+             struct Config: Decodable {
+                 let daily_cap: Int?
+                 let monthly_cap: Int?
++                let kinds: [String: Bool]?
++                let quiet: Bool?
++                let send_from: String?
++                let send_to: String?
++
++                var setting: NoticeSetting {
++                    NoticeSetting(kinds: self.kinds ?? [:], isLimited: self.quiet ?? true, from: self.send_from ?? "09:00", to: self.send_to ?? "13:35",
++                                  dailyCap: self.daily_cap ?? 10, monthlyCap: self.monthly_cap ?? 180)
++                }
+             }
+             let cfg: Config
++            let kind_names: [String: String]?
+             let today_sent: Int
+             let month_sent: Int
+         }
+diff --git a/SideStore/Features/Stocks/StocksEditScreens.swift b/SideStore/Features/Stocks/StocksEditScreens.swift
+new file mode 100644
+index 00000000..241052cb
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksEditScreens.swift
+@@ -0,0 +1,454 @@
++//
++//  StocksEditScreens.swift
++//
++//  Changing the host's settings. Whatever affects orders needs the PIN and shows
++//  "from → to" before it is sent.
++//
++
++import SwiftUI
++
++@available(iOS 17.0, *)
++extension Stocks {
++    /// Follows every key, so a button next to it always sees what is on screen.
++    struct NumberField: View {
++        @Binding var value: Double?
++        @State private var text = ""
++
++        init(_ value: Binding<Double?>) { self._value = value }
++        init(_ value: Binding<Double>) { self._value = Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0 ?? 0 }) }
++        init(_ value: Binding<Int>) { self._value = Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0 ?? 0) }) }
++
++        var body: some View {
++            TextField("0", text: self.$text).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
++                .onAppear { self.show() }
++                .onChange(of: self.text) { _, text in self.value = Self.parse(text) }
++                .onChange(of: self.value) { _, value in if (value ?? 0) != (Self.parse(self.text) ?? 0) { self.show() } }
++        }
++
++        private func show() { self.text = self.value.flatMap { $0 == 0 ? nil : plain($0) } ?? "" }
++        private static func parse(_ text: String) -> Double? { Double(text.replacingOccurrences(of: ",", with: "")).flatMap { abs($0) < 1e12 ? $0 : nil } }
++    }
++
++    /// A change that waits for a yes.
++    struct Pending: Identifiable {
++        let id = UUID()
++        let title: String
++        let message: String
++        let button: String
++        var isDestructive = false
++        let send: @MainActor () async throws -> Void
++    }
++
++    /// Asks, sends once, and says how it went.
++    struct ConfirmModifier: ViewModifier {
++        @Binding var pending: Pending?
++        @State private var isSending = false
++        @State private var result: String?
++
++        func body(content: Content) -> some View {
++            content
++                .disabled(self.isSending)
++                .overlay { if self.isSending { ProgressView("傳送中…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
++                .alert(self.pending?.title ?? "", isPresented: Binding(get: { self.pending != nil }, set: { if !$0 { self.pending = nil } }), presenting: self.pending) { pending in
++                    Button("取消", role: .cancel) {}
++                    Button(pending.button, role: pending.isDestructive ? .destructive : nil) { self.send(pending) }
++                } message: { pending in
++                    Text(pending.message)
++                }
++                .alert("結果", isPresented: Binding(get: { self.result != nil }, set: { if !$0 { self.result = nil } }), presenting: self.result) { _ in
++                    Button("好") {}
++                } message: { text in
++                    Text(text)
++                }
++        }
++
++        private func send(_ pending: Pending) {
++            self.isSending = true
++            Task {
++                do {
++                    try await pending.send()
++                    self.result = "已完成。"
++                } catch {
++                    self.result = Host.describe(error)
++                }
++                self.isSending = false
++            }
++        }
++    }
++
++    // MARK: Orders
++
++    struct TradeSettingsView: View {
++        @StateObject private var session = TradeSession()
++        @ObservedObject var spread: Remote<Spread>
++        @Environment(\.dismiss) private var dismiss
++        @State private var pin = ""
++        @State private var isUnlocking = false
++        @State private var problem: String?
++        @State private var pending: Pending?
++        @State private var month = 0
++        @State private var day = 0
++        @State private var newCode = ""
++
++        var body: some View {
++            NavigationStack {
++                Form {
++                    if let state = self.session.state {
++                        self.kdSections
++                        self.autoSections(state)
++                    } else {
++                        self.pinSection
++                    }
++                }
++                .navigationTitle("交易設定")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++                .modifier(ConfirmModifier(pending: self.$pending))
++            }
++            .onDisappear { self.session.lock() }
++        }
++
++        private var pinSection: some View {
++            Section {
++                SecureField("PIN", text: self.$pin).textContentType(.none).autocorrectionDisabled().textInputAutocapitalization(.never)
++                    .onSubmit { self.unlock() }
++                Button(self.isUnlocking ? "確認中…" : "解鎖") { self.unlock() }.disabled(self.pin.isEmpty || self.isUnlocking)
++                if let problem = self.problem { Text(problem).foregroundStyle(.orange) }
++            } footer: {
++                Text("跟網站「定投」頁同一組 PIN。這裡的設定會影響自動下單，會動用真的錢。PIN 不會存在手機，離開這一頁就重新上鎖；連錯 5 次主機會鎖 15 分鐘並發 LINE。")
++            }
++        }
++
++        private func unlock() {
++            guard !self.pin.isEmpty, !self.isUnlocking else { return }
++            self.isUnlocking = true
++            self.problem = nil
++            Task {
++                do {
++                    // The current settings, so that "from" is right.
++                    await self.spread.load()
++                    if let error = self.spread.error { throw HostError.refused(error) }
++                    try await self.session.unlock(pin: self.pin)
++                    self.showLimits()
++                } catch {
++                    self.problem = Host.describe(error)
++                }
++                self.pin = ""
++                self.isUnlocking = false
++            }
++        }
++
++        private func showLimits() {
++            guard let limits = self.session.state?.limits else { return }
++            self.month = limits.month
++            self.day = limits.day
++        }
++
++        @ViewBuilder private var kdSections: some View {
++            if let answer = self.spread.answer, let config = answer.kdt?.cfg {
++                let isOn = config.enabled == true
++                Section {
++                    LabeledContent("KD 自動下單", value: isOn ? "啟用中" : "已停用")
++                    Button(isOn ? "停用" : "啟用", role: isOn ? .destructive : nil) {
++                        self.pending = Pending(
++                            title: isOn ? "停用 KD 自動下單？" : "啟用 KD 自動下單？",
++                            message: isOn ? "不會再下新單，還沒成交的委託會取消。手上的股票不會自動賣，要自己處理。" : "出現訊號時會用真的錢自動買賣。",
++                            button: isOn ? "停用" : "啟用", isDestructive: isOn
++                        ) { try await self.session.setKD(isOn: !isOn) }
++                    }
++                }
++                Section {
++                    ForEach(answer.tradable) { item in
++                        NavigationLink {
++                            StockSettingView(session: self.session, name: item.name, code: item.code, current: config.setting(item.code))
++                        } label: {
++                            HStack {
++                                Text(item.name)
++                                Text(item.code).font(.footnote).foregroundStyle(.secondary)
++                                Spacer()
++                                Text(item.kdx?.auto == "remind" ? "只提醒" : Format.tenThousands(Double(config.setting(item.code).amount)))
++                                    .font(.footnote).foregroundStyle(.secondary)
++                            }
++                        }
++                    }
++                } header: {
++                    Text("KD 各檔設定")
++                }
++                self.listSection(answer)
++            }
++        }
++
++        /// The host trades KD only for stocks on this list, so changing it belongs behind the PIN.
++        private func listSection(_ answer: Spread) -> some View {
++            Section {
++                HStack {
++                    TextField("股票代號", text: self.$newCode).autocorrectionDisabled().textInputAutocapitalization(.characters)
++                    Button("加入") { self.add() }.disabled(!Stocks.isStockCode(self.newCode))
++                }
++                DisclosureGroup("移除（目前 \(answer.items.count) 檔）") {
++                    ForEach(answer.items) { item in
++                        HStack {
++                            Text("\(item.name) \(item.code)")
++                            Spacer()
++                            Button("移除", role: .destructive) { self.remove(item) }.buttonStyle(.borderless)
++                        }
++                    }
++                }
++            } header: {
++                Text("價差清單")
++            } footer: {
++                Text("KD 只會交易這份清單裡的股票，另外指定的 ETF 除外。")
++            }
++        }
++
++        private func add() {
++            let code = self.newCode
++            self.pending = Pending(title: "加入 \(code)？", message: "主機會開始追蹤這檔。如果它在 KD 名單而且通過回測門檻，之後會自動下單。", button: "加入") {
++                try await Host.shared.send("/api/swing", ["op": "add", "code": code])
++                self.newCode = ""
++                await self.spread.load()
++            }
++        }
++
++        private func remove(_ item: Spread.Item) {
++            self.pending = Pending(title: "移除 \(item.name)？", message: "KD 不會再買進這檔，也不再顯示價差。已經持有的請自己留意，移除不會賣出。", button: "移除", isDestructive: true) {
++                try await Host.shared.send("/api/swing", ["op": "remove", "code": item.code])
++                await self.spread.load()
++            }
++        }
++
++        @ViewBuilder private func autoSections(_ state: AutoState) -> some View {
++            let isOn = state.cfg.enabled
++            Section {
++                LabeledContent("自動定投", value: isOn ? (state.isLive ? "正式下單中" : "模擬中") : "已停用")
++                Button(isOn ? "停用" : "啟用", role: isOn ? .destructive : nil) {
++                    self.pending = Pending(
++                        title: isOn ? "停用自動定投？" : "啟用自動定投？",
++                        message: isOn ? "會取消還沒成交的委託，之後不再買進。" : (state.isLive ? "目前是正式下單模式，啟用後會用真的錢買進。" : "目前是模擬模式，不會動用資金。"),
++                        button: isOn ? "停用" : "啟用", isDestructive: isOn
++                    ) { try await self.session.setAutoInvest(isOn: !isOn) }
++                }
++            } footer: {
++                Text("切換正式下單或模擬，請到網站操作。")
++            }
++            Section {
++                LabeledContent("每月上限") { NumberField(self.$month) }
++                LabeledContent("每日上限") { NumberField(self.$day) }
++                Button("儲存上限") { self.saveLimits(state.limits) }.disabled(state.limits == Limits(month: self.month, day: self.day))
++                if let problem = self.problem { Text(problem).foregroundStyle(.orange) }
++            } header: {
++                Text("定投買進上限（元）")
++            }
++        }
++
++        private func saveLimits(_ old: Limits) {
++            let new = Limits(month: self.month, day: self.day)
++            do {
++                try new.validate()
++            } catch {
++                self.problem = error.localizedDescription
++                return
++            }
++            self.problem = nil
++            self.pending = Pending(title: "更改定投上限？", message: old.changes(to: new).map(\.text).joined(separator: "\n") + "\n\n儲存後馬上生效。", button: "更改") {
++                try await self.session.setLimits(new)
++                self.showLimits()
++            }
++        }
++    }
++
++    struct StockSettingView: View {
++        @ObservedObject var session: TradeSession
++        let name: String
++        let code: String
++        @State private var current: StockSetting
++        @State private var new: StockSetting
++        @State private var problem: String?
++        @State private var pending: Pending?
++
++        init(session: TradeSession, name: String, code: String, current: StockSetting) {
++            self.session = session
++            self.name = name
++            self.code = code
++            self._current = State(initialValue: current)
++            self._new = State(initialValue: current)
++        }
++
++        private var halves: [Double] { Array(Set([0, 2.5, self.current.half])).sorted() }
++
++        var body: some View {
++            Form {
++                Section {
++                    LabeledContent("每份金額（元）") {
++                        NumberField(self.$new.amount)
++                    }
++                    Picker("賣法", selection: self.$new.rule) { ForEach(StockSetting.rules, id: \.0) { Text($0.1).tag($0.0) } }
++                    Picker("先賣一半", selection: self.$new.half) {
++                        ForEach(self.halves, id: \.self) { Text($0 > 0 ? "漲 \(Format.number($0, digits: 1))% 時" : "不先賣").tag($0) }
++                    }
++                    Toggle("不看長期回測門檻", isOn: self.$new.ignoresBacktest)
++                } footer: {
++                    Text("金額從下一次買進或攤平起生效；先賣一半馬上生效；賣法和門檻從下一次 13:20 判斷起生效，已持有的照買進時的賣法。不看門檻，表示回測沒過也會自動買。")
++                }
++                Section {
++                    Button("儲存") { self.save() }.disabled(self.new == self.current)
++                    if let problem = self.problem { Text(problem).foregroundStyle(.orange) }
++                }
++            }
++            .navigationTitle("\(self.name) \(self.code)")
++            .navigationBarTitleDisplayMode(.inline)
++            .modifier(ConfirmModifier(pending: self.$pending))
++        }
++
++        private func save() {
++            let (old, new) = (self.current, self.new)
++            do {
++                // The amount may be an older one outside today's limits; only check what is sent.
++                if new.amount != old.amount || new.half != old.half { try new.validate() }
++            } catch {
++                self.problem = error.localizedDescription
++                return
++            }
++            self.problem = nil
++            self.pending = Pending(title: "更改 \(self.name)？", message: old.changes(to: new).map(\.text).joined(separator: "\n") + "\n\n會影響自動下單，動用真的錢。", button: "更改") {
++                try await self.session.setStock(self.code, from: old, to: new)
++                self.current = new
++            }
++        }
++    }
++
++    // MARK: Alerts and notices
++
++    struct AlertForm: View {
++        @ObservedObject var alerts: Remote<Alerts>
++        @Environment(\.dismiss) private var dismiss
++        @State private var code = ""
++        @State private var kind = "below"
++        @State private var value: Double?
++        @State private var note = ""
++        @State private var isOnce = true
++        @State private var isSending = false
++        @State private var problem: String?
++
++        var body: some View {
++            NavigationStack {
++                Form {
++                    Section {
++                        TextField("股票代號", text: self.$code).autocorrectionDisabled().textInputAutocapitalization(.characters)
++                        Picker("條件", selection: self.$kind) { ForEach(Stocks.alertKinds, id: \.0) { Text($0.1).tag($0.0) } }
++                        if self.kind != "cross_ma240" {
++                            LabeledContent("X") { NumberField(self.$value) }
++                        }
++                        TextField("備註（選填）", text: self.$note)
++                        Toggle("通知一次後停用", isOn: self.$isOnce)
++                    } footer: {
++                        Text("年線和一年高低點的條件每天會重算，條件解除後再成立會再通知。")
++                    }
++                    if let problem = self.problem { Section { Text(problem).foregroundStyle(.orange) } }
++                }
++                .navigationTitle("新增到價提醒")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar {
++                    ToolbarItem(placement: .cancellationAction) { Button("取消") { self.dismiss() } }
++                    ToolbarItem(placement: .confirmationAction) { Button("新增") { self.add() }.disabled(self.isSending) }
++                }
++            }
++        }
++
++        private func add() {
++            self.isSending = true
++            self.problem = nil
++            Task {
++                do {
++                    let body = try Stocks.alertPatch(code: self.code, kind: self.kind, value: self.value, note: self.note, once: self.isOnce)
++                    try await Host.shared.send("/api/alerts", body)
++                    await self.alerts.load()
++                    self.dismiss()
++                } catch {
++                    self.problem = Host.describe(error)
++                }
++                self.isSending = false
++            }
++        }
++    }
++
++    struct NoticeSettingsView: View {
++        @ObservedObject var alerts: Remote<Alerts>
++        @Environment(\.dismiss) private var dismiss
++        private let names: [String: String]
++        private let old: NoticeSetting
++        @State private var new: NoticeSetting
++        @State private var isSending = false
++        @State private var problem: String?
++
++        init(alerts: Remote<Alerts>, sending: Alerts.Sending) {
++            self.alerts = alerts
++            self.names = sending.kind_names ?? [:]
++            self.old = sending.cfg.setting
++            self._new = State(initialValue: sending.cfg.setting)
++        }
++
++        var body: some View {
++            NavigationStack {
++                Form {
++                    Section("要通知哪些事") {
++                        ForEach(self.new.kinds.keys.sorted(), id: \.self) { kind in
++                            Toggle(self.names[kind] ?? kind, isOn: Binding(get: { self.new.kinds[kind] == true }, set: { self.new.kinds[kind] = $0 }))
++                        }
++                    }
++                    Section {
++                        Toggle("只在平日的時段內發送", isOn: self.$new.isLimited)
++                        if self.new.isLimited {
++                            DatePicker("從", selection: self.time(\.from), displayedComponents: .hourAndMinute)
++                            DatePicker("到", selection: self.time(\.to), displayedComponents: .hourAndMinute)
++                        }
++                    }
++                    Section {
++                        Stepper("每天最多 \(self.new.dailyCap) 則", value: self.$new.dailyCap, in: 1...200)
++                        Stepper("每月最多 \(self.new.monthlyCap) 則", value: self.$new.monthlyCap, in: 10...200, step: 10)
++                    } header: {
++                        Text("LINE 則數")
++                    } footer: {
++                        Text("LINE 免費方案每月 200 則。超過上限的只會送到 App。")
++                    }
++                    if let problem = self.problem { Section { Text(problem).foregroundStyle(.orange) } }
++                }
++                .navigationTitle("通知設定")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar {
++                    ToolbarItem(placement: .cancellationAction) { Button("取消") { self.dismiss() } }
++                    ToolbarItem(placement: .confirmationAction) { Button("儲存") { self.save() }.disabled(self.isSending || self.new == self.old) }
++                }
++            }
++        }
++
++        /// "09:00" on the host, a date in the picker.
++        private func time(_ path: WritableKeyPath<NoticeSetting, String>) -> Binding<Date> {
++            Binding(
++                get: {
++                    let parts = self.new[keyPath: path].split(separator: ":").compactMap { Int($0) }
++                    return Calendar.current.date(bySettingHour: parts.first ?? 9, minute: parts.last ?? 0, second: 0, of: Date()) ?? Date()
++                },
++                set: {
++                    let parts = Calendar.current.dateComponents([.hour, .minute], from: $0)
++                    self.new[keyPath: path] = String(format: "%02d:%02d", parts.hour ?? 9, parts.minute ?? 0)
++                }
++            )
++        }
++
++        private func save() {
++            self.isSending = true
++            self.problem = nil
++            Task {
++                do {
++                    try await Host.shared.send("/api/notify/config", self.old.patch(to: self.new))
++                    await self.alerts.load()
++                    self.dismiss()
++                } catch {
++                    self.problem = Host.describe(error)
++                }
++                self.isSending = false
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index 8d7cc699..310d02d5 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -9,7 +9,7 @@ import SwiftUI
+ extension Stocks {
+     struct KDPage: View {
+         private enum Sheet: String, Identifiable {
+-            case spreads, watchlist
++            case spreads, watchlist, trading
+             var id: Self { self }
+         }
+ 
+@@ -35,6 +35,7 @@ extension Stocks {
+                 Section {
+                     Button("區間價差清單") { self.sheet = .spreads }
+                     Button("KD 觀察名單") { self.sheet = .watchlist }
++                    Button("交易設定（需要 PIN）") { self.sheet = .trading }
+                 }
+             }
+             .refreshable {
+@@ -45,6 +46,7 @@ extension Stocks {
+                 switch sheet {
+                 case .spreads:   SpreadsView(spread: self.spread)
+                 case .watchlist: WatchlistView(watchlist: Host.shared.watchlist)
++                case .trading:   TradeSettingsView(spread: self.spread)
+                 }
+             }
+             .task {
+@@ -284,6 +286,8 @@ extension Stocks {
+         @State private var text = ""
+         @State private var problem: String?
+         @State private var isRemoving = false
++        @State private var fee: Double?
++        @State private var pending: Pending?
+ 
+         var body: some View {
+             NavigationStack {
+@@ -307,14 +311,24 @@ extension Stocks {
+                             Button("移除主機", role: .destructive) { self.isRemoving = true }
+                         }
+                     }
++                    if self.host.address != nil, let current = self.host.portfolio.answer?.fee_disc {
++                        Section {
++                            LabeledContent("手續費折數（目前 \(Format.number(current, digits: 2))）") {
++                                NumberField(self.$fee)
++                            }
++                            Button("儲存折數") { self.saveFee(from: current) }.disabled(self.fee == nil || self.fee == current)
++                        } footer: {
++                            Text("1 是不打折，0.6 是六折。只影響損益的計算，不影響下單。")
++                        }
++                    }
+                     Section {
+                         Toggle("用 Face ID 鎖住台股", isOn: self.$isLockOn)
+                     } footer: {
+                         Text("每次打開台股頁，或 App 從背景回來時要解鎖。跳出來的通知不受影響，鎖定畫面看得到內容。")
+                     }
+                     Section {
+-                        LabeledContent("今年目標") { TextField("0", value: self.$goal, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
+-                        LabeledContent("準備金") { TextField("0", value: self.$reserve, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
++                        LabeledContent("今年目標") { NumberField(self.$goal) }
++                        LabeledContent("準備金") { NumberField(self.$reserve) }
+                     } header: {
+                         Text("KD")
+                     } footer: {
+@@ -324,6 +338,7 @@ extension Stocks {
+                 .navigationTitle("台股設定")
+                 .navigationBarTitleDisplayMode(.inline)
+                 .toolbar { Button("完成") { self.dismiss() } }
++                .modifier(ConfirmModifier(pending: self.$pending))
+                 .confirmationDialog("移除主機？", isPresented: self.$isRemoving, titleVisibility: .visible) {
+                     Button("移除", role: .destructive) { _ = self.host.setAddress(nil) }
+                 } message: {
+@@ -332,6 +347,18 @@ extension Stocks {
+             }
+         }
+ 
++        private func saveFee(from old: Double) {
++            guard let new = self.fee, (0.1...1).contains(new) else {
++                self.problem = "手續費折數要在 0.1 到 1 之間。"
++                return
++            }
++            self.problem = nil
++            self.pending = Pending(title: "更改手續費折數？", message: "\(Format.number(old, digits: 2)) → \(Format.number(new, digits: 2))", button: "更改") {
++                try await self.host.send("/api/holdings", ["action": "fee_disc", "value": new])
++                await self.host.portfolio.load()
++            }
++        }
++
+         private func save() {
+             guard let address = Address(self.text) else {
+                 self.problem = "請貼上 https 開頭、含有 token 的完整網址。"
+diff --git a/SideStore/Features/Stocks/StocksMorePages.swift b/SideStore/Features/Stocks/StocksMorePages.swift
+index 7de6e882..c05fc6d1 100644
+--- a/SideStore/Features/Stocks/StocksMorePages.swift
++++ b/SideStore/Features/Stocks/StocksMorePages.swift
+@@ -1,7 +1,7 @@
+ //
+ //  StocksMorePages.swift
+ //
+-//  風向, 定投 and 更多, plus the lists that open from KD. Everything is read-only.
++//  風向, 定投 and 更多, plus the lists that open from KD.
+ //
+ 
+ import Charts
+@@ -247,23 +247,26 @@ extension Stocks {
+ 
+     struct AutoPage: View {
+         @ObservedObject var auto: Remote<AutoInvest>
++        @State private var isShowingSettings = false
+ 
+         var body: some View {
+             List {
+                 StatusRows(remote: self.auto)
++                Section { Button("交易設定（需要 PIN）") { self.isShowingSettings = true } }
+                 if let answer = self.auto.answer {
+                     if let summary = answer.summary {
+                         self.sections(summary)
+                     } else {
+                         Section {
+                             Label("定投摘要還沒開啟", systemImage: "lock").font(.headline)
+-                            Text("到網站的「定投」頁輸入 PIN，在「狀態」按「App 摘要：關」把它打開。開啟後有網址和存取碼的人不用 PIN 也看得到，建議先更換存取碼。")
++                            Text("到網站的「定投」頁輸入 PIN，在「狀態」按「App 摘要：關」把它打開。開啟後有網址和存取碼的人不用 PIN 也看得到。")
+                                 .font(.subheadline).foregroundStyle(.secondary)
+                         }
+                     }
+                 }
+             }
+             .refreshable { await self.auto.load() }
++            .sheet(isPresented: self.$isShowingSettings) { TradeSettingsView(spread: Host.shared.spread) }
+             .task { await Stocks.keepFresh({ await self.auto.load() }) { 60 } }
+         }
+ 
+@@ -354,6 +357,9 @@ extension Stocks {
+         @ObservedObject var alerts: Remote<Alerts>
+         @ObservedObject var system: Remote<System>
+         @State private var isAllowed = true
++        @State private var isAdding = false
++        @State private var isShowingNoticeSettings = false
++        @State private var pending: Pending?
+ 
+         var body: some View {
+             List {
+@@ -362,6 +368,11 @@ extension Stocks {
+                 self.systemSections
+             }
+             .refreshable { await self.load() }
++            .sheet(isPresented: self.$isAdding) { AlertForm(alerts: self.alerts) }
++            .sheet(isPresented: self.$isShowingNoticeSettings) {
++                if let sending = self.alerts.answer?.notify { NoticeSettingsView(alerts: self.alerts, sending: sending) }
++            }
++            .modifier(ConfirmModifier(pending: self.$pending))
+             .task { await Stocks.keepFresh({ await self.load() }) { 60 } }
+         }
+ 
+@@ -407,16 +418,9 @@ extension Stocks {
+                 if let error = self.alerts.error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                 if let answer = self.alerts.answer {
+                     if answer.items.isEmpty { Text("沒有設定到價提醒").foregroundStyle(.secondary) }
+-                    ForEach(Array(answer.items.enumerated()), id: \.offset) { _, item in
+-                        HStack {
+-                            VStack(alignment: .leading, spacing: 2) {
+-                                Text("\(item.name ?? "") \(item.code)").font(.headline)
+-                                Text(item.rule).font(.footnote).foregroundStyle(.secondary)
+-                            }
+-                            Spacer()
+-                            if !item.enabled { Text("已停用").font(.footnote).foregroundStyle(.secondary) }
+-                        }
+-                    }
++                    ForEach(answer.items) { self.alertRow($0) }
++                    Button("新增到價提醒") { self.isAdding = true }
++                    if answer.notify != nil { Button("通知設定") { self.isShowingNoticeSettings = true } }
+                 }
+             } header: {
+                 Text("到價提醒")
+@@ -427,6 +431,33 @@ extension Stocks {
+             }
+         }
+ 
++        private func alertRow(_ item: Alerts.Item) -> some View {
++            Menu {
++                Button(item.enabled ? "停用" : "啟用") {
++                    self.pending = Pending(title: item.enabled ? "停用提醒？" : "啟用提醒？", message: "\(item.name ?? "") \(item.code)\n\(item.rule)", button: item.enabled ? "停用" : "啟用") {
++                        try await self.host.send("/api/alerts", ["action": "update", "id": item.id, "enabled": !item.enabled])
++                        await self.alerts.load()
++                    }
++                }
++                Button("刪除", role: .destructive) {
++                    self.pending = Pending(title: "刪除提醒？", message: "\(item.name ?? "") \(item.code)\n\(item.rule)\n\n刪除後不能復原。", button: "刪除", isDestructive: true) {
++                        try await self.host.send("/api/alerts", ["action": "remove", "id": item.id])
++                        await self.alerts.load()
++                    }
++                }
++            } label: {
++                HStack {
++                    VStack(alignment: .leading, spacing: 2) {
++                        Text("\(item.name ?? "") \(item.code)").font(.headline).foregroundStyle(Color.primary)
++                        Text(item.rule).font(.footnote).foregroundStyle(Color.secondary)
++                    }
++                    Spacer()
++                    if !item.enabled { Text("已停用").font(.footnote).foregroundStyle(Color.secondary) }
++                    Image(systemName: "ellipsis").foregroundStyle(Color.secondary).accessibilityHidden(true)
++                }
++            }
++        }
++
+         @ViewBuilder private var systemSections: some View {
+             StatusRows(remote: self.system)
+             if let system = self.system.answer {
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 9c087bd9..5725764a 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -170,6 +170,7 @@ extension Stocks {
+         @ObservedObject var days: Remote<AssetDays>
+         @AppStorage("Features.stocks.order") private var order = Order.value
+         @State private var selected: Portfolio.Row?
++        @State private var pending: Pending?
+ 
+         var body: some View {
+             List {
+@@ -188,6 +189,7 @@ extension Stocks {
+                         HStack {
+                             Text("持股 \(portfolio.rows.count) 檔")
+                             Spacer()
++                            Button("同步永豐") { self.sync() }.font(.footnote)
+                             Menu {
+                                 Picker("排序", selection: self.$order) { ForEach(Order.allCases) { Text($0.rawValue).tag($0) } }
+                             } label: {
+@@ -199,11 +201,18 @@ extension Stocks {
+             }
+             .refreshable { await self.holdings.load() }
+             .sheet(item: self.$selected) { HoldingDetail(row: $0) }
++            .modifier(ConfirmModifier(pending: self.$pending))
+             .task { await self.days.load() }
+             // Every 10 seconds while the market is open, like the host's page.
+             .task { await Stocks.keepFresh({ await self.holdings.load() }) { self.holdings.answer?.isTrading == true ? 10 : 60 } }
+         }
+ 
++        private func sync() {
++            self.pending = Pending(title: "現在同步永豐庫存？", message: "主機會向永豐查一次庫存，大約 1 分鐘後更新持股。不會下單。", button: "同步") {
++                try await Host.shared.send("/api/holdings", ["action": "broker_sync"])
++            }
++        }
++
+         private func trend(_ days: [AssetDays.Day]) -> some View {
+             Section {
+                 if days.count < 2 {
