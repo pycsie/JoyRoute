@@ -1,4 +1,4 @@
-// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockHostData.swift AppRelease.swift main.swift && ./main
+// swiftc AutoRefreshPolicy.swift FeatureGuard.swift FeatureStore.swift StockHostData.swift StockPagesData.swift AppRelease.swift main.swift && ./main
 import Foundation
 
 typealias P = AutoRefreshPolicy
@@ -145,6 +145,68 @@ func testStocks() throws {
     check("night and weekend", interval("2026-12-24T23:59:00Z") == 900 && interval("2026-12-26T04:00:00Z") == 900)
 }
 try testStocks()
+
+func testStockPages() throws {
+    typealias S = Stocks
+    func read<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }
+    func cross(_ json: String) throws -> S.Spread.Cross { try read(S.Spread.Cross.self, json) }
+
+    check("numbers without needless zeros", S.plain(12.50) == "12.5" && S.plain(100) == "100" && S.plain(0.1, digits: 1) == "0.1")
+    try check("golden cross: how far", cross(#"{"k0":20.1,"d0":25.0,"up":false,"cross":102,"above":false,"next":false,"p":100}"#).text == "金叉價 102，還差 2%")
+    try check("golden cross: reached", cross(#"{"k0":20,"d0":25,"up":false,"cross":99,"above":true,"next":false,"p":100}"#).text == "已站上金叉價 99，收盤守住就金叉")
+    try check("golden cross: tomorrow", cross(#"{"k0":20,"d0":25,"up":false,"cross":102,"next":true,"p":100}"#).text == "明天收盤達 102 會金叉（要漲 2%）")
+    try check("golden cross: out of reach", cross(#"{"k0":20,"d0":60,"up":false,"cross":null,"p":100}"#).text == "今天收盤再高也不會金叉")
+    try check("death cross: tomorrow", cross(#"{"k0":80,"d0":75,"up":true,"cross":95,"next":true,"p":100}"#).text == "明天收盤低於 95 會死叉（再跌 5%）")
+    try check("death cross: not possible", cross(#"{"k0":80,"d0":10,"up":true,"cross":0.0,"p":100}"#).text == "今天收盤不會死叉")
+
+    let spread = try read(S.Spread.self, """
+    {"items":[
+      {"code":"1","name":"遠","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":110,"p":100,"auto":"auto"}},
+      {"code":"2","name":"近","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":101,"p":100,"auto":"remind"}},
+      {"code":"3","name":"不在名單","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":101,"p":100,"auto":"ref"}},
+      {"code":"4","name":"剛重啟","ok":false,"status":"資料讀取中","price":null,"live":false,"yield":null,"kd_fit":false,"kdx":null}],
+     "codes":["1"],"_ms":{"items":1},
+     "kdt":{"cfg":{"tp":4.0,"half":0,"half_by":{"9998":2.5},"avg_levels":[7,10,15],"other":[1]},"orders":[],"halt":null,"trades":[],
+       "pos":[{"code":"9998","name":"甲","qty":1000,"entry":100.0,"entry0":102.0,"now":98.0,"rule":"kd_tp","div_cash":1000.0,"avg_n":1,"avg_done":true,"ret_net":-2.4,"pnl_net":-2400},
+              {"code":"9999","name":"乙","qty":10,"entry":50,"rule":"kd_hold"}]}}
+    """)
+    check("near a golden cross: only listed stocks, within 5%", spread.nearCross.map(\.code) == ["2"])
+    let trading = spread.kdt!
+    check("next steps count dividends back in", trading.pos[0].nextSteps(trading.cfg, cross: nil)
+        == ["停利 103（+5.1%）", "先賣一半 101.5（+3.6%）", "第 2 次攤平 90.8（-7.3%）"])
+    check("next steps without a price", trading.pos[1].nextSteps(trading.cfg, cross: nil) == ["第 1 次攤平 46.5"])
+
+    let market = try read(S.Market.self, """
+    {"regime":{"state":"bull","text":"站上月線","evidence":"","br20":null},"sectors":[],"inflow":[{"name":"金融","n":5,"flow":1.2,"fgn_pct":1.0,"inv_pct":null,"ret20":2.0,"top":[{"code":"1","name":"甲","inv10":1}]}],
+     "outflow":[],"picks":[],"last_day":"2026-12-25","ddbt":null,
+     "watch":{"ok":true,"summary":{"date":"20261225","idx":28000.5,"idx_chg":0.4,"up":600,"down":300,"vix":null,"mc":{"x":1}},"n_ok":1,"n":2,
+       "checks":[{"k":"a","name":"數字","rule":"r","ok":true,"val":-12.0,"unit":"%"},{"k":"b","name":"文字","rule":"r","ok":false,"val":"600／300","unit":""},{"k":"c","name":"沒有","rule":"r","ok":false,"val":null,"unit":""}],
+       "rows":[{"d":"20261224","idx":27900},{"d":"20261225","idx":null}]}}
+    """)
+    check("market: a check's value may be a number, a text or nothing", market.watch?.checks?.map(\.value) == ["-12", "600／300", nil])
+    check("market: numbers", market.watch?.summary?.up == 600 && market.inflow.first?.top?.first?.name == "甲")
+    try check("market: not recorded yet", read(S.Market.self, #"{"regime":{"state":"unknown","text":"還沒有大盤資料"},"inflow":[],"outflow":[],"picks":[],"watch":{"ok":false,"status":{},"rows":[]},"last_day":""}"#).watch?.summary == nil)
+
+    try check("auto-invest is off until it is allowed", read(S.AutoInvest.self, #"{"off":true}"#).summary == nil)
+    let auto = try read(S.AutoInvest.self, """
+    {"month":"2026-12","trading_day":18,"enabled":true,"live":true,"halted":null,"month_spent":30000,"month_max":60000,
+     "funds":{"at":"12-25 09:01:00","available":1000,"balance":2000,"settlements":[{"date":"2026-12-29","amount":-1000}]},
+     "rebal":{"growth_val_pct":61.2,"growth_cost_pct":60.0,"drift":1.2,"why":"未達"},
+     "codes":[{"code":"00000","name":"甲","monthly":6000,"base_target":4200,"base_spent":2100,"reserve":1800,"shares":10,"invested":270,"pnl":null,"ret":null}],
+     "fills":[{"t":"2026-12-24 09:31","code":"00000","qty":10,"price":27.0,"cost":271,"live":true,"why":"固定"}]}
+    """).summary
+    check("auto-invest", auto?.tradingDay == 18 && auto?.funds.settlements.first?.amount == -1000 && auto?.codes.count == 1 && auto?.fills.first?.why == "固定")
+    try check("auto-invest: nothing asked from the broker yet", read(S.AutoInvest.self, #"{"month":null,"trading_day":0,"enabled":false,"live":false,"halted":null,"month_spent":0,"month_max":60000,"funds":{"at":null,"available":null,"balance":null,"settlements":[]},"rebal":{"growth_val_pct":null,"growth_cost_pct":null,"drift":null,"why":null},"codes":[],"fills":[]}"#).summary?.funds.available == nil)
+
+    let system = try read(S.System.self, #"{"health":{"ok":true,"why":"","phase_txt":"休市","data_time":"","uptime_sec":7300},"log":[],"data":{"error":"x"},"build":{"version":"1","newest":"2026-12-26 11:31"},"mem":{}}"#)
+    check("system", system.uptime == "2 小時" && system.data?.items == nil && system.build?.newest == "2026-12-26 11:31")
+    let alerts = try read(S.Alerts.self, #"{"items":[{"id":"a","code":"1","name":"甲","rule":"≤ 10","enabled":true,"value":null}],"types":{},"notify":{"cfg":{"daily_cap":10,"monthly_cap":180,"token":""},"today_sent":1,"month_sent":64}}"#)
+    check("alerts", alerts.items.count == 1 && alerts.notify?.cfg.monthly_cap == 180)
+    let days = try read(S.AssetDays.self, #"{"rows":[{"d":"2026-12-28","value":995,"profit":-20,"profit_div":-12,"cost":1015}]}"#)
+    check("daily assets", days.rows.first?.date == ISO8601DateFormatter().date(from: "2026-12-27T16:00:00Z"))
+    try check("the host's own message", read(S.Problem.self, #"{"error":"選股資料還沒好"}"#).error == "選股資料還沒好" && read(S.Problem.self, #"{"rows":[]}"#).error == nil)
+}
+try testStockPages()
 
 // MARK: AppRelease
 

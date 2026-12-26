@@ -56,6 +56,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-tabs.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stockhost.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks-layout.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-stocks-pages.patch"
           /usr/libexec/PlistBuddy -c "Set :AllInOneBuild $AIO_BUILD" AltStore/Info.plist
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
@@ -73,6 +74,7 @@ jobs:
           swiftc -o policy-tests src/SideStore/AutoRefresh/AutoRefreshPolicy.swift \
             src/SideStore/Features/FeatureGuard.swift src/SideStore/Features/FeatureStore.swift \
             src/SideStore/Features/Stocks/StockHostData.swift \
+            src/SideStore/Features/Stocks/StockPagesData.swift \
             src/SideStore/AppUpdate/AppRelease.swift ours/sidestore/tests/main.swift
           ./policy-tests
       - run: brew install ldid xcbeautify
@@ -140,6 +142,8 @@ jobs:
           grep -qF "Apple refused this anisette identity" strings.txt
           grep -qF "[AutoRefresh] decision:" strings.txt
           grep -qF "Features.disabledAfterCrash" strings.txt
+          grep -qF "/api/autobuy/brief" strings.txt
+          /usr/libexec/PlistBuddy -c "Print NSFaceIDUsageDescription" "$app/Info.plist"
           grep -qF "<MacBookPro18,3> <Mac OS X;26.6;25F84>" strings.txt
           test "$(/usr/libexec/PlistBuddy -c "Print AllInOneBuild" "$app/Info.plist")" = "$AIO_BUILD"
           /usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" "$app/Info.plist"

@@ -1,0 +1,1734 @@
+diff --git a/AltStore/Info.plist b/AltStore/Info.plist
+index e7b6c29b..1ebbda97 100644
+--- a/AltStore/Info.plist
++++ b/AltStore/Info.plist
+@@ -167,6 +167,8 @@
+ 		<string>_airprint._tcp</string>
+ 		<string>_vnc._tcp</string>
+ 	</array>
++	<key>NSFaceIDUsageDescription</key>
++	<string>打開台股頁時確認是你本人。</string>
+ 	<key>NSLocalNetworkUsageDescription</key>
+ 	<string>SideStore can use local network access to discover Bonjour (mDNS) services on your network. This is not required for core functionality.</string>
+ 	<key>NSUserActivityTypes</key>
+diff --git a/SideStore/AutoRefresh/AutoRefreshManager.swift b/SideStore/AutoRefresh/AutoRefreshManager.swift
+index 85aae084..6ab31b02 100644
+--- a/SideStore/AutoRefresh/AutoRefreshManager.swift
++++ b/SideStore/AutoRefresh/AutoRefreshManager.swift
+@@ -99,6 +99,12 @@ final class AutoRefreshManager {
+         }
+     }
+ 
++    /// When the first of the sideloaded apps stops opening.
++    func earliestExpiration() async -> Date? {
++        guard await self.waitForLaunch() else { return nil }
++        return await Self.fetchDates().earliestExpiration
++    }
++
+     // MARK: - Waiting
+ 
+     /// The database starts after the first screen appears.
+diff --git a/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift b/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift
+index 653c5b4b..12622761 100644
+--- a/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift
++++ b/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift
+@@ -36,9 +36,10 @@ final class ScheduleExpirationWarningNotificationOperation: BaseStandaloneOperat
+         }
+ 
+         let milestones: [(id: String, timeBeforeExp: TimeInterval, title: String, body: String)] = [
+-            ("24h", 24 * 60 * 60, "SideStore Expiring Soon", "SideStore will expire in 24 hours. Open the app and refresh it to prevent it from expiring."),
+-            ("6h",   6 * 60 * 60, "SideStore Expiring Extremely Soon", "SideStore will expire in 6 hours! Refresh now to prevent expiration."),
+-            ("0h",   0,           "SideStore Expired", "SideStore has expired. Please refresh or reinstall the app.")
++            ("48h", 48 * 60 * 60, "隨身匣兩天後到期", "連上 WireGuard 再打開 App，就會自動續簽。"),
++            ("24h", 24 * 60 * 60, "隨身匣明天到期", "今天請連上 WireGuard 並打開 App 續簽。過期後要接電腦才能修復。"),
++            ("6h",   6 * 60 * 60, "隨身匣 6 小時後到期", "請現在連上 WireGuard，打開 App 續簽。"),
++            ("0h",   0,           "隨身匣已到期", "請接上電腦，用 iloader 重新安裝。")
+         ]
+ 
+         let allIdentifiers = milestones.map { "\(AppManager.expirationWarningNotificationID).\($0.id)" }
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+index 12933e20..a1a2fa2a 100644
+--- a/SideStore/Features/FeaturesViewController.swift
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -36,6 +36,7 @@ final class FeatureListModel: ObservableObject {
+ struct FeatureListView: View {
+     @ObservedObject var model: FeatureListModel
+     @StateObject private var updater = AppUpdater()
++    @State private var expiration: Date?
+     let open: (PersonalFeature) -> Void
+     let pages: [String]
+     let openPage: (Int) -> Void
+@@ -46,6 +47,8 @@ struct FeatureListView: View {
+                 ForEach(PersonalFeature.allCases) { feature in
+                     self.row(feature)
+                 }
++            } footer: {
++                if let expiration = self.expiration { self.expiry(expiration) }
+             }
+             Section {
+                 ForEach(PersonalFeature.allCases) { feature in
+@@ -70,6 +73,22 @@ struct FeatureListView: View {
+         }
+         .listStyle(.insetGrouped)
+         .task { await self.updater.checkDaily() }
++        .task { await self.loadExpiration() }
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++            Task { await self.loadExpiration() }
++        }
++    }
++
++    private func loadExpiration() async {
++        self.expiration = await AutoRefreshManager.shared.earliestExpiration()
++    }
++
++    private func expiry(_ date: Date) -> some View {
++        let days = date.timeIntervalSinceNow / 86400
++        let time = date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
++        let text = days <= 0 ? "簽章已到期，請接電腦重新安裝" : days < 1 ? "簽章今天內到期（\(time)）" : "簽章剩 \(Int(days)) 天（\(time) 到期）"
++        return Label(text, systemImage: days < 2 ? "exclamationmark.triangle.fill" : "checkmark.seal")
++            .foregroundColor(days < 2 ? .orange : .secondary)
+     }
+ 
+     private func row(_ feature: PersonalFeature) -> some View {
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index 97466d11..f6ef4991 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -10,7 +10,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+     case joyroute
+     case stocks
+     case house
+-    case jobs
+ 
+     var id: String { self.rawValue }
+ 
+@@ -19,16 +18,14 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return "模擬定位"
+         case .stocks:   return "台股"
+         case .house:    return "看房"
+-        case .jobs:     return "求職"
+         }
+     }
+ 
+     var subtitle: String {
+         switch self {
+         case .joyroute: return "定點、搖桿與路線"
+-        case .stocks:   return "資產、KD 與通知"
++        case .stocks:   return "資產、KD、風向與定投"
+         case .house:    return "物件紀錄與比較"
+-        case .jobs:     return "職缺與面試進度"
+         }
+     }
+ 
+@@ -37,7 +34,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return "location.fill"
+         case .stocks:   return "chart.line.uptrend.xyaxis"
+         case .house:    return "house.fill"
+-        case .jobs:     return "briefcase.fill"
+         }
+     }
+ 
+@@ -46,7 +42,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return .teal
+         case .stocks:   return .red
+         case .house:    return .orange
+-        case .jobs:     return .blue
+         }
+     }
+ 
+@@ -57,7 +52,7 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+             return JoyRoute.makeView()
+         case .stocks:
+             return Stocks.makeView()
+-        case .house, .jobs:
++        case .house:
+             return AnyView(FeaturePlaceholderView(feature: self))
+         }
+     }
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+index 2d96a83c..7aee2b3e 100644
+--- a/SideStore/Features/Stocks/StockHost.swift
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -58,16 +58,76 @@ extension Stocks {
+         }
+     }
+ 
++    /// One page of the host. Keeps the last good answer, also after the app is closed.
++    @MainActor
++    final class Remote<Answer: Decodable>: ObservableObject {
++        @Published private(set) var answer: Answer?
++        @Published private(set) var error: String?
++        @Published private(set) var date: Date?
++
++        private let path: String
++        private let file: URL
++
++        init(_ path: String, file: String) {
++            self.path = path
++            self.file = Host.savedAnswers.appendingPathComponent(file + ".json")
++            if let data = try? Data(contentsOf: self.file), let answer = try? JSONDecoder().decode(Answer.self, from: data) {
++                self.answer = answer
++                self.date = (try? FileManager.default.attributesOfItem(atPath: self.file.path))?[.modificationDate] as? Date
++            }
++        }
++
++        func load() async {
++            let address = Host.shared.address
++            do {
++                let data = try await Host.shared.data(self.path)
++                // The host may have been changed or removed in the meantime.
++                guard address == Host.shared.address else { return }
++                if let problem = try? JSONDecoder().decode(Problem.self, from: data), let message = problem.error, !message.isEmpty {
++                    self.error = "主機：\(message)"
++                    return
++                }
++                guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { throw HostError.unreadable }
++                self.answer = answer
++                self.error = nil
++                self.date = Date()
++                try? FileManager.default.createDirectory(at: Host.savedAnswers, withIntermediateDirectories: true)
++                try? data.write(to: self.file, options: [.atomic, .completeFileProtection])
++            } catch {
++                guard !Task.isCancelled else { return }
++                self.error = Host.describe(error)
++            }
++        }
++
++        func clear() {
++            self.answer = nil
++            self.error = nil
++            self.date = nil
++        }
++    }
++
+     @MainActor
+     final class Host: ObservableObject {
+         static let shared = Host()
+ 
+         @Published private(set) var address = Secret.load()
+-        @Published private(set) var portfolio: Portfolio?
+-        @Published private(set) var error: String?
+         @Published private(set) var notices: [Notice] = []
+         @Published private(set) var noticeError: String?
+ 
++        let portfolio = Remote<Portfolio>("/api/holdings", file: "holdings")
++        let days = Remote<AssetDays>("/api/holdings/history", file: "days")
++        let spread = Remote<Spread>("/api/swing?part=live", file: "spread")
++        let watchlist = Remote<Watchlist>("/api/kdwatch", file: "watchlist")
++        let market = Remote<Market>("/api/market", file: "market")
++        let auto = Remote<AutoInvest>("/api/autobuy/brief", file: "auto")
++        let alerts = Remote<Alerts>("/api/alerts", file: "alerts")
++        let system = Remote<System>("/api/sys?warn=1", file: "system")
++
++        /// In Caches, so it stays out of backups.
++        nonisolated static var savedAnswers: URL {
++            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Features/stocks", isDirectory: true)
++        }
++
+         private static let lastNoticeKey = "Features.stocks.lastNotice"
+         private var pollTask: Task<Void, Never>?
+ 
+@@ -75,26 +135,24 @@ extension Stocks {
+             let isSameHost = address != nil && address?.token == self.address?.token
+             guard Secret.save(address) else { return false }
+             self.address = address
+-            self.portfolio = nil
+-            self.error = nil
+             self.notices = []
+-            // Only the address changes when the host restarts; keep the place in its notices then.
+-            if !isSameHost { UserDefaults.standard.removeObject(forKey: Self.lastNoticeKey) }
++            // Only the address changes when the host restarts; keep the data and the place in its notices then.
++            if !isSameHost {
++                UserDefaults.standard.removeObject(forKey: Self.lastNoticeKey)
++                try? FileManager.default.removeItem(at: Self.savedAnswers)
++                self.portfolio.clear()
++                self.days.clear()
++                self.spread.clear()
++                self.watchlist.clear()
++                self.market.clear()
++                self.auto.clear()
++                self.alerts.clear()
++                self.system.clear()
++            }
+             self.startPolling()
+             return true
+         }
+ 
+-        func refresh() async {
+-            do {
+-                let portfolio: Portfolio = try await self.get("/api/holdings")
+-                self.error = portfolio.error
+-                self.portfolio = portfolio
+-            } catch {
+-                guard !Task.isCancelled else { return }
+-                self.error = Self.describe(error)
+-            }
+-        }
+-
+         // MARK: Notices
+ 
+         /// Runs for as long as iOS keeps the app alive.
+@@ -113,7 +171,8 @@ extension Stocks {
+         func checkNotices() async {
+             guard self.address != nil else { return }
+             do {
+-                let answer: Notices = try await self.get("/api/notify/recent")
++                let data = try await self.data("/api/notify/recent")
++                guard let answer = try? JSONDecoder().decode(Notices.self, from: data) else { throw HostError.unreadable }
+                 let stored = UserDefaults.standard.object(forKey: Self.lastNoticeKey) as? NSNumber
+                 let (announce, last) = Stocks.newNotices(answer.items, after: stored?.int64Value)
+                 UserDefaults.standard.set(NSNumber(value: last), forKey: Self.lastNoticeKey)
+@@ -139,19 +198,18 @@ extension Stocks {
+ 
+         // MARK: Requests
+ 
+-        private func get<Answer: Decodable>(_ path: String) async throws -> Answer {
++        func data(_ path: String) async throws -> Data {
+             guard let address = self.address else { throw HostError.noAddress }
+             let (data, response) = try await URLSession.shared.data(for: address.request(path))
+             switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
+-            case 200: break
++            case 200: return data
+             case 401: throw HostError.token
+             case 404: throw HostError.notSupported
+             case let code: throw HostError.status(code)
+             }
+-            do { return try JSONDecoder().decode(Answer.self, from: data) } catch { throw HostError.unreadable }
+         }
+ 
+-        private static func describe(_ error: Error) -> String {
++        static func describe(_ error: Error) -> String {
+             guard error is URLError else { return error.localizedDescription }
+             return "連不到主機。可能是網路不通，或主機重新啟動後換了網址；換了的話請到設定貼上新的。\n（\(error.localizedDescription)）"
+         }
+diff --git a/SideStore/Features/Stocks/StockHostData.swift b/SideStore/Features/Stocks/StockHostData.swift
+index 65520660..b12c051e 100644
+--- a/SideStore/Features/Stocks/StockHostData.swift
++++ b/SideStore/Features/Stocks/StockHostData.swift
+@@ -112,6 +112,7 @@ enum Stocks {
+             var profitWithDividends: Double? { self.unreal_net.map { $0 + (self.div ?? 0) } }
+             /// Levels 2 and 3 need attention; level 0 is good news.
+             var alerts: [String] { (self.warns ?? []).filter { $0.lv >= 2 }.map(\.t) }
++            var isSerious: Bool { (self.warns ?? []).contains { $0.lv >= 3 } }
+         }
+         struct Quote: Decodable {
+             let data_time: String?
+@@ -130,10 +131,9 @@ enum Stocks {
+         let updated: String?
+         let quote: Quote?
+         let sync: Sync?
+-        let error: String?
+         let kd: KD?
+ 
+-        enum CodingKeys: String, CodingKey { case rows, summary, risks, updated, quote, sync, error, kd = "kdt" }
++        enum CodingKeys: String, CodingKey { case rows, summary, risks, updated, quote, sync, kd = "kdt" }
+         init(from decoder: Decoder) throws {
+             let c = try decoder.container(keyedBy: CodingKeys.self)
+             self.rows = try c.decode([Row].self, forKey: .rows)
+@@ -142,7 +142,6 @@ enum Stocks {
+             self.updated = try? c.decodeIfPresent(String.self, forKey: .updated)
+             self.quote = try? c.decodeIfPresent(Quote.self, forKey: .quote)
+             self.sync = try? c.decodeIfPresent(Sync.self, forKey: .sync)
+-            self.error = try? c.decodeIfPresent(String.self, forKey: .error)
+             self.kd = try? c.decodeIfPresent(KD.self, forKey: .kd)
+         }
+ 
+@@ -262,6 +261,9 @@ enum Stocks {
+ 
+     struct Notices: Decodable { let items: [Notice] }
+ 
++    /// The host answers 200 with this when it can't do something yet.
++    struct Problem: Decodable { let error: String? }
++
+     /// Which notices to announce. The first answer only marks where to start.
+     static func newNotices(_ items: [Notice], after last: Int64?) -> (announce: [Notice], last: Int64) {
+         let newest = items.map(\.id).max() ?? 0
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+new file mode 100644
+index 00000000..af8cd56c
+--- /dev/null
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -0,0 +1,408 @@
++//
++//  StockPagesData.swift
++//
++//  Answers for the KD, 風向, 定投 and 更多 pages. Foundation only, so it can be tested without the app.
++//
++
++import Foundation
++
++extension Stocks {
++    static func plain(_ value: Double, digits: Int = 2) -> String {
++        let text = String(format: "%.\(digits)f", value)
++        guard text.contains(".") else { return text }
++        return String(text.reversed().drop { $0 == "0" }.drop { $0 == "." }.reversed())
++    }
++
++    /// The host's daily value after the close.
++    struct AssetDays: Decodable {
++        struct Day: Decodable, Identifiable {
++            let d: String
++            let value: Double
++            let profit: Double
++            let profit_div: Double
++            let cost: Double
++            var id: String { self.d }
++
++            var date: Date {
++                let formatter = DateFormatter()
++                formatter.locale = Locale(identifier: "en_US_POSIX")
++                formatter.timeZone = TimeZone(identifier: "Asia/Taipei")
++                formatter.dateFormat = "yyyy-MM-dd"
++                return formatter.date(from: self.d) ?? .distantPast
++            }
++        }
++        let rows: [Day]
++    }
++
++    // MARK: KD and spreads
++
++    struct Spread: Decodable {
++        /// Where today's (or tomorrow's) close has to be for K and D to cross.
++        struct Cross: Decodable {
++            let k0: Double
++            let d0: Double
++            let up: Bool
++            let cross: Double?
++            let above: Bool?
++            let next: Bool?
++            let p: Double?
++            let auto: String?
++
++            /// How far the price is from the crossing, in percent.
++            var distance: Double? {
++                guard let cross = self.cross, let p = self.p, p > 0 else { return nil }
++                return (cross / p - 1) * 100
++            }
++
++            var text: String {
++                let isNext = self.next == true
++                let when = isNext ? "明天" : "今天"
++                let name = self.up ? "死叉" : "金叉"
++                guard let cross = self.cross else { return self.up ? "\(when)收盤不會死叉" : "\(when)收盤再高也不會金叉" }
++                if cross == 0 { return self.up ? "\(when)收盤不會死叉" : "\(when)收盤不管多少都會金叉" }
++                guard let distance = self.distance else { return "\(name)價 \(plain(cross))" }
++                let gap = plain(abs(distance), digits: 1) + "%"
++                if self.up {
++                    if isNext { return "明天收盤低於 \(plain(cross)) 會死叉（" + (distance >= 0 ? "今天已經低於" : "再跌 \(gap)") + "）" }
++                    return self.above == true ? "死叉價 \(plain(cross))，再跌 \(gap) 會死叉" : "已跌破死叉價 \(plain(cross))"
++                }
++                if isNext { return "明天收盤達 \(plain(cross)) 會金叉（" + (distance <= 0 ? "今天已經夠" : "要漲 \(gap)") + "）" }
++                return self.above == true ? "已站上金叉價 \(plain(cross))，收盤守住就金叉" : "金叉價 \(plain(cross))，還差 \(gap)"
++            }
++        }
++
++        struct Item: Decodable, Identifiable {
++            let code: String
++            let name: String
++            let ok: Bool
++            let status: String
++            let price: Double?
++            let chg: Double?
++            let buy: Double?
++            let sell: Double?
++            let stop: Double?
++            let reward_pct: Double?
++            let risk_pct: Double?
++            let to_buy: Double?
++            let near_low: Bool?
++            let kdx: Cross?
++            var id: String { self.code }
++        }
++
++        struct Trading: Decodable {
++            struct Config: Decodable {
++                let tp: Double?
++                let half: Double?
++                let half_by: [String: Double]?
++                let avg_levels: [Double]?
++            }
++            struct Position: Decodable, Identifiable {
++                let code: String
++                let name: String
++                let qty: Double
++                let entry: Double
++                let entry0: Double?
++                let now: Double?
++                let rule: String?
++                let div_cash: Double?
++                let half_done: Bool?
++                let avg_done: Bool?
++                let avg_n: Int?
++                let ret_net: Double?
++                let pnl_net: Double?
++                var id: String { self.code }
++
++                /// The prices at which the host acts next, as on its own page.
++                func nextSteps(_ config: Config, cross: Cross?) -> [String] {
++                    guard self.qty > 0 else { return [] }
++                    let dividend = (self.div_cash ?? 0) / self.qty
++                    func step(_ label: String, _ level: Double) -> String {
++                        guard let now = self.now, now > 0 else { return "\(label) \(plain(level))" }
++                        let distance = (level / now - 1) * 100
++                        return "\(label) \(plain(level))（\(distance >= 0 ? "+" : "")\(plain(distance, digits: 1))%）"
++                    }
++                    var steps = [String]()
++                    if self.rule == "kd_tp", let target = config.tp, target > 0 {
++                        steps.append(step("停利", self.entry * (1 + target / 100) - dividend))
++                    }
++                    let half = config.half_by?[self.code] ?? config.half ?? 0
++                    if half > 0, self.half_done != true {
++                        steps.append(step("先賣一半", self.entry * (1 + half / 100) - dividend))
++                    }
++                    let levels = config.avg_levels ?? []
++                    let used = self.avg_n ?? (self.avg_done == true ? 1 : 0)
++                    if used < levels.count {
++                        steps.append(step("第 \(used + 1) 次攤平", (self.entry0 ?? self.entry) * (1 - levels[used] / 100) - dividend))
++                    }
++                    if let cross, cross.up, cross.k0 > 70 { steps.append(cross.text) }
++                    return steps
++                }
++            }
++            struct Order: Decodable {
++                let name: String
++                let code: String
++                let side: String
++                let qty: Double
++                let price: Double
++                let done_qty: Double?
++                let why: String?
++            }
++            struct Note: Decodable {
++                let t: String
++                let msg: String
++            }
++            let cfg: Config
++            let pos: [Position]
++            let orders: [Order]
++            let notes: [Note]?
++            let halt: String?
++        }
++
++        let items: [Item]
++        let kdt: Trading?
++
++        /// Below 30 and within 5% of a golden cross, nearest first.
++        var nearCross: [Item] {
++            self.items.filter { item in
++                guard let cross = item.kdx, cross.auto == "auto" || cross.auto == "remind", !cross.up, cross.k0 < 30,
++                      let distance = cross.distance else { return false }
++                return distance <= 5
++            }
++            .sorted { ($0.kdx?.distance ?? 0) < ($1.kdx?.distance ?? 0) }
++        }
++    }
++
++    struct Watchlist: Decodable {
++        struct Row: Decodable, Identifiable {
++            struct Signal: Decodable { let sig: String }
++            let code: String
++            let name: String
++            let why: String
++            let sigs: [Signal]
++            var id: String { self.code }
++        }
++        let since: String
++        let rows: [Row]
++    }
++
++    // MARK: Market
++
++    struct Market: Decodable {
++        struct Regime: Decodable {
++            let state: String
++            let text: String
++        }
++        struct Sector: Decodable, Identifiable {
++            struct Stock: Decodable { let name: String }
++            let name: String
++            let n: Int
++            let flow: Double?
++            let fgn_pct: Double?
++            let inv_pct: Double?
++            let ret20: Double?
++            let top: [Stock]?
++            var id: String { self.name }
++        }
++        struct Pick: Decodable, Identifiable {
++            let code: String
++            let name: String
++            let sector: String?
++            let ret20: Double?
++            let fgn_pct: Double?
++            let inv_pct: Double?
++            var id: String { self.code }
++        }
++        struct Watch: Decodable {
++            struct Summary: Decodable {
++                let date: String
++                let idx: Double?
++                let idx_chg: Double?
++                let fin: Double?
++                let fin_chg20: Double?
++                let maint: Double?
++                let fgn: Double?
++                let fgn5: Double?
++                let fut: Double?
++                let vix: Double?
++                let amt: Double?
++                let up: Double?
++                let down: Double?
++            }
++            struct Check: Decodable, Identifiable {
++                let name: String
++                let rule: String
++                let ok: Bool
++                /// A number or a text on the host.
++                let value: String?
++                let unit: String?
++                var id: String { self.name }
++
++                enum CodingKeys: String, CodingKey { case name, rule, ok, val, unit }
++                init(from decoder: Decoder) throws {
++                    let c = try decoder.container(keyedBy: CodingKeys.self)
++                    self.name = try c.decode(String.self, forKey: .name)
++                    self.rule = try c.decode(String.self, forKey: .rule)
++                    self.ok = try c.decode(Bool.self, forKey: .ok)
++                    self.unit = try c.decodeIfPresent(String.self, forKey: .unit)
++                    if let number = try? c.decodeIfPresent(Double.self, forKey: .val) {
++                        self.value = plain(number, digits: 1)
++                    } else {
++                        self.value = try? c.decodeIfPresent(String.self, forKey: .val)
++                    }
++                }
++            }
++            struct Day: Decodable {
++                let d: String
++                let idx: Double?
++            }
++            let ok: Bool
++            let summary: Summary?
++            let checks: [Check]?
++            let rows: [Day]?
++        }
++
++        let regime: Regime
++        let inflow: [Sector]
++        let outflow: [Sector]
++        let picks: [Pick]
++        let watch: Watch?
++        let last_day: String?
++    }
++
++    // MARK: Auto-invest
++
++    struct AutoInvest: Decodable {
++        struct Funds: Decodable {
++            struct Settlement: Decodable {
++                let date: String
++                let amount: Double?
++            }
++            let at: String?
++            let available: Double?
++            let balance: Double?
++            let settlements: [Settlement]
++        }
++        struct Balance: Decodable {
++            let growth_val_pct: Double?
++            let growth_cost_pct: Double?
++            let drift: Double?
++            let why: String?
++        }
++        struct Fund: Decodable, Identifiable {
++            let code: String
++            let name: String
++            let base_target: Double
++            let base_spent: Double
++            let reserve: Double
++            let shares: Double
++            let invested: Double
++            let pnl: Double?
++            let ret: Double?
++            var id: String { self.code }
++        }
++        struct Fill: Decodable {
++            let t: String
++            let code: String
++            let qty: Double
++            let price: Double
++            let cost: Double
++            let live: Bool
++            let why: String
++        }
++        struct Summary {
++            let month: String?
++            let tradingDay: Int
++            let isEnabled: Bool
++            let isLive: Bool
++            let halted: String?
++            let spent: Double
++            let limit: Double?
++            let funds: Funds
++            let balance: Balance
++            let codes: [Fund]
++            let fills: [Fill]
++        }
++
++        /// Nil until it is switched on behind the PIN on the host's own page.
++        let summary: Summary?
++
++        enum CodingKeys: String, CodingKey {
++            case off, month, trading_day, enabled, live, halted, month_spent, month_max, funds, rebal, codes, fills
++        }
++        init(from decoder: Decoder) throws {
++            let c = try decoder.container(keyedBy: CodingKeys.self)
++            if try c.decodeIfPresent(Bool.self, forKey: .off) == true {
++                self.summary = nil
++                return
++            }
++            self.summary = Summary(
++                month: try c.decodeIfPresent(String.self, forKey: .month),
++                tradingDay: try c.decode(Int.self, forKey: .trading_day),
++                isEnabled: try c.decode(Bool.self, forKey: .enabled),
++                isLive: try c.decode(Bool.self, forKey: .live),
++                halted: try c.decodeIfPresent(String.self, forKey: .halted),
++                spent: try c.decode(Double.self, forKey: .month_spent),
++                limit: try c.decodeIfPresent(Double.self, forKey: .month_max),
++                funds: try c.decode(Funds.self, forKey: .funds),
++                balance: try c.decode(Balance.self, forKey: .rebal),
++                codes: try c.decode([Fund].self, forKey: .codes),
++                fills: try c.decode([Fill].self, forKey: .fills)
++            )
++        }
++    }
++
++    // MARK: Alerts and system
++
++    struct Alerts: Decodable {
++        struct Item: Decodable {
++            let code: String
++            let name: String?
++            let rule: String
++            let enabled: Bool
++        }
++        struct Sending: Decodable {
++            struct Config: Decodable {
++                let daily_cap: Int?
++                let monthly_cap: Int?
++            }
++            let cfg: Config
++            let today_sent: Int
++            let month_sent: Int
++        }
++        let items: [Item]
++        let notify: Sending?
++    }
++
++    struct System: Decodable {
++        struct Health: Decodable {
++            let ok: Bool
++            let why: String?
++            let phase_txt: String?
++            let data_time: String?
++            let uptime_sec: Int?
++        }
++        struct Files: Decodable {
++            struct Item: Decodable {
++                let name: String
++                let last: String?
++                let ok: Bool?
++            }
++            let items: [Item]?
++        }
++        struct Build: Decodable { let newest: String? }
++        struct Message: Decodable {
++            let t: String
++            let msg: String
++        }
++        let health: Health
++        let data: Files?
++        let build: Build?
++        let log: [Message]
++
++        var uptime: String {
++            let minutes = (self.health.uptime_sec ?? 0) / 60
++            if minutes < 60 { return "\(minutes) 分鐘" }
++            return minutes < 1440 ? "\(minutes / 60) 小時" : "\(minutes / 1440) 天"
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index da604205..8d7cc699 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -8,24 +8,129 @@ import SwiftUI
+ @available(iOS 17.0, *)
+ extension Stocks {
+     struct KDPage: View {
+-        @ObservedObject var host: Host
++        private enum Sheet: String, Identifiable {
++            case spreads, watchlist
++            var id: Self { self }
++        }
++
++        @ObservedObject var holdings: Remote<Portfolio>
++        @ObservedObject var spread: Remote<Spread>
++        @State private var sheet: Sheet?
+         @AppStorage("Features.stocks.goal") private var goal = 0.0
+         @AppStorage("Features.stocks.reserve") private var reserve = 0.0
+ 
+         var body: some View {
+             List {
+-                StatusRows(host: self.host)
+-                if let kd = self.host.portfolio?.kd {
++                StatusRows(remote: self.holdings)
++                if let kd = self.holdings.answer?.kd {
+                     if let year = kd.year { self.yearSection(year, isEnabled: kd.enabled) }
++                    self.todaySections
+                     if let drift = kd.drift, !drift.isEmpty { self.driftSection(drift) }
+                     if let fund = kd.fund { self.fundSection(fund) }
+                     self.stocksSection(kd)
+                     if let plan = kd.plan, !plan.rows.isEmpty { self.planSection(plan) }
+-                } else if self.host.portfolio != nil {
++                } else if self.holdings.answer != nil {
+                     Section { Text("主機沒有提供 KD 資料。").foregroundStyle(.secondary) }
+                 }
++                Section {
++                    Button("區間價差清單") { self.sheet = .spreads }
++                    Button("KD 觀察名單") { self.sheet = .watchlist }
++                }
++            }
++            .refreshable {
++                await self.holdings.load()
++                await self.spread.load()
++            }
++            .sheet(item: self.$sheet) { sheet in
++                switch sheet {
++                case .spreads:   SpreadsView(spread: self.spread)
++                case .watchlist: WatchlistView(watchlist: Host.shared.watchlist)
++                }
++            }
++            .task {
++                await Stocks.keepFresh({
++                    await self.holdings.load()
++                    await self.spread.load()
++                }) { self.holdings.answer?.isTrading == true ? 15 : 60 }
++            }
++        }
++
++        /// Orders that are open now, what is about to signal, and where each holding acts next.
++        @ViewBuilder private var todaySections: some View {
++            if let error = self.spread.error {
++                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
++            }
++            if let answer = self.spread.answer, let trading = answer.kdt {
++                if let halt = trading.halt, !halt.isEmpty {
++                    Section { Label("KD 下單在 \(halt) 出錯停止，請到網站確認。", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red) }
++                }
++                if !trading.orders.isEmpty {
++                    Section("委託中") {
++                        ForEach(Array(trading.orders.enumerated()), id: \.offset) { _, order in self.orderRow(order) }
++                    }
++                }
++                let near = answer.nearCross
++                if !near.isEmpty {
++                    Section("快低檔金叉") {
++                        ForEach(near) { item in
++                            VStack(alignment: .leading, spacing: 3) {
++                                HStack {
++                                    Text(item.name).font(.headline)
++                                    Text(item.code).font(.footnote).foregroundStyle(.secondary)
++                                    Spacer()
++                                    if item.kdx?.auto == "remind" { Text("只提醒").font(.footnote).foregroundStyle(.secondary) }
++                                }
++                                if let cross = item.kdx { CrossText(cross: cross) }
++                            }
++                        }
++                    }
++                }
++                let held = trading.pos.filter { $0.qty > 0 }
++                if !held.isEmpty {
++                    Section("持有中・下一步") {
++                        ForEach(held) { position in
++                            self.nextRow(position, trading.cfg, cross: answer.items.first { $0.code == position.code }?.kdx)
++                        }
++                    }
++                }
++                if let notes = trading.notes, !notes.isEmpty {
++                    Section {
++                        DisclosureGroup("最近紀錄") {
++                            ForEach(Array(notes.suffix(10).reversed().enumerated()), id: \.offset) { _, note in
++                                VStack(alignment: .leading, spacing: 2) {
++                                    Text(note.t.dropFirst(5).prefix(11)).font(.caption).foregroundStyle(.secondary)
++                                    Text(note.msg).font(.footnote)
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        private func orderRow(_ order: Spread.Trading.Order) -> some View {
++            VStack(alignment: .leading, spacing: 2) {
++                HStack {
++                    Text(order.side == "buy" ? "買" : "賣").font(.headline).foregroundStyle(order.side == "buy" ? Color.red : Color.green)
++                    Text(order.name).font(.headline)
++                    Spacer()
++                    Text("\(Format.number(order.qty)) 股 @ \(Format.price(order.price))").font(.callout.monospacedDigit())
++                }
++                Text("已成交 \(Format.number(order.done_qty ?? 0)) 股・\(order.why ?? "")").font(.footnote).foregroundStyle(.secondary)
++            }
++        }
++
++        private func nextRow(_ position: Spread.Trading.Position, _ config: Spread.Trading.Config, cross: Spread.Cross?) -> some View {
++            VStack(alignment: .leading, spacing: 4) {
++                HStack {
++                    Text(position.name).font(.headline)
++                    Text("現價 \(Format.price(position.now))").font(.footnote).foregroundStyle(.secondary)
++                    Spacer()
++                    Text(Format.percent(position.ret_net)).font(.callout.bold().monospacedDigit()).foregroundStyle(Format.color(position.ret_net))
++                }
++                ForEach(position.nextSteps(config, cross: cross), id: \.self) { Text($0).font(.footnote.monospacedDigit()).foregroundStyle(.secondary) }
+             }
+-            .refreshable { await self.host.refresh() }
++            .padding(.vertical, 1)
+         }
+ 
+         private func yearSection(_ year: KD.Year, isEnabled: Bool?) -> some View {
+@@ -75,7 +180,7 @@ extension Stocks {
+                         HStack(alignment: .top) {
+                             self.compare("離首次買價", Format.percent(row.dd), "最深 \(Format.percent(row.mae))", isBad: row.flags.contains("deep"))
+                             self.compare("持有", "\(row.held) 天", "最久 \(row.max_days.map { "\($0) 天" } ?? "—")", isBad: row.flags.contains("long"))
+-                            self.compare("勝率", row.n > 0 ? "\(Format.money(row.win))%" : "—", "回測 \(Format.money(row.bt_win))%", isBad: row.flags.contains("win"))
++                            self.compare("勝率", row.n > 0 ? "\(Format.number(row.win))%" : "—", "回測 \(Format.number(row.bt_win))%", isBad: row.flags.contains("win"))
+                         }
+                     }
+                     .padding(.vertical, 2)
+@@ -152,7 +257,7 @@ extension Stocks {
+                             }
+                             Text(self.rule(row, plan)).font(.footnote).foregroundStyle(.secondary)
+                             if let test = row.bt, let n = test.n, n > 0 {
+-                                Text("回測 \(n) 次・勝率 \(Format.money(test.win))%\n平均 \(Format.percent(test.avg))・最差 \(Format.percent(test.worst))")
++                                Text("回測 \(n) 次・勝率 \(Format.number(test.win))%\n平均 \(Format.percent(test.avg))・最差 \(Format.percent(test.worst))")
+                                     .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                             }
+                         }
+@@ -170,48 +275,12 @@ extension Stocks {
+         }
+     }
+ 
+-    struct NoticesPage: View {
+-        @ObservedObject var host: Host
+-        @State private var isAllowed = true
+-
+-        var body: some View {
+-            List {
+-                if !self.isAllowed {
+-                    Section { Label("通知沒有開啟。請到「設定 → 通知 → 隨身匣」允許。", systemImage: "bell.slash").foregroundStyle(.orange) }
+-                }
+-                if let error = self.host.noticeError {
+-                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+-                }
+-                Section {
+-                    if self.host.notices.isEmpty { Text("還沒有通知").foregroundStyle(.secondary) }
+-                    ForEach(self.host.notices) { notice in
+-                        VStack(alignment: .leading, spacing: 4) {
+-                            Text(notice.at).font(.footnote).foregroundStyle(.secondary)
+-                            Text(notice.text).font(.subheadline).textSelection(.enabled)
+-                        }
+-                        .padding(.vertical, 2)
+-                    }
+-                } footer: {
+-                    Text("App 留在背景時，大約每分鐘檢查一次並跳通知。把 App 滑掉、手機重開機，或 iOS 收回資源後就會停止，要再打開 App。重要通知請保留 LINE。")
+-                }
+-                Section {
+-                    Button("傳一則測試通知") { Task { await Host.notify(id: "stocks-test", body: "看到這則，表示通知可以用。") } }
+-                }
+-            }
+-            .refreshable { await self.host.checkNotices() }
+-            .task {
+-                let settings = await UNUserNotificationCenter.current().notificationSettings()
+-                self.isAllowed = settings.authorizationStatus != .denied
+-                await self.host.checkNotices()
+-            }
+-        }
+-    }
+-
+     struct SettingsView: View {
+         @ObservedObject var host: Host
+         @Environment(\.dismiss) private var dismiss
+         @AppStorage("Features.stocks.goal") private var goal = 0.0
+         @AppStorage("Features.stocks.reserve") private var reserve = 0.0
++        @AppStorage(Lock.key) private var isLockOn = true
+         @State private var text = ""
+         @State private var problem: String?
+         @State private var isRemoving = false
+@@ -238,6 +307,11 @@ extension Stocks {
+                             Button("移除主機", role: .destructive) { self.isRemoving = true }
+                         }
+                     }
++                    Section {
++                        Toggle("用 Face ID 鎖住台股", isOn: self.$isLockOn)
++                    } footer: {
++                        Text("每次打開台股頁，或 App 從背景回來時要解鎖。跳出來的通知不受影響，鎖定畫面看得到內容。")
++                    }
+                     Section {
+                         LabeledContent("今年目標") { TextField("0", value: self.$goal, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
+                         LabeledContent("準備金") { TextField("0", value: self.$reserve, format: .number).keyboardType(.numberPad).multilineTextAlignment(.trailing) }
+diff --git a/SideStore/Features/Stocks/StocksMorePages.swift b/SideStore/Features/Stocks/StocksMorePages.swift
+new file mode 100644
+index 00000000..7de6e882
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksMorePages.swift
+@@ -0,0 +1,457 @@
++//
++//  StocksMorePages.swift
++//
++//  風向, 定投 and 更多, plus the lists that open from KD. Everything is read-only.
++//
++
++import Charts
++import SwiftUI
++import UserNotifications
++
++@available(iOS 17.0, *)
++extension Stocks {
++    struct CrossText: View {
++        let cross: Spread.Cross
++
++        var body: some View {
++            Text("K \(Format.number(self.cross.k0))／D \(Format.number(self.cross.d0))・\(self.cross.text)")
++                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++        }
++    }
++
++    // MARK: From KD
++
++    struct SpreadsView: View {
++        @ObservedObject var spread: Remote<Spread>
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    StatusRows(remote: self.spread)
++                    if let items = self.spread.answer?.items {
++                        let priced = items.filter(\.ok)
++                        if !priced.isEmpty { Section("有買賣價建議") { ForEach(priced) { self.row($0) } } }
++                        Section {
++                            ForEach(items.filter { !$0.ok }) { self.row($0) }
++                        } header: {
++                            Text("只看狀態")
++                        } footer: {
++                            Text("主機回測中「區間低買高賣」沒有通過驗證，價格只供參考。")
++                        }
++                    }
++                }
++                .refreshable { await self.spread.load() }
++                .navigationTitle("區間價差")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++            }
++        }
++
++        private func row(_ item: Spread.Item) -> some View {
++            VStack(alignment: .leading, spacing: 4) {
++                HStack {
++                    Text(item.name).font(.headline)
++                    Text(item.code).font(.footnote).foregroundStyle(.secondary)
++                    Spacer()
++                    Text(Format.price(item.price)).font(.callout.monospacedDigit())
++                    if let change = item.chg { Text(Format.percent(change)).font(.footnote.monospacedDigit()).foregroundStyle(Format.color(change)) }
++                }
++                Text(item.status).font(.subheadline)
++                if item.ok {
++                    HStack(alignment: .top) {
++                        self.price("買進", item.buy)
++                        self.price("賣出", item.sell)
++                        self.price("停損", item.stop)
++                    }
++                    Text("預期 \(Format.percent(item.reward_pct))・風險 \(Format.percent(item.risk_pct.map { -$0 }))・距買進價 \(Format.percent(item.to_buy))")
++                        .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                    if item.near_low == true { Text("靠近一年低點，回測表現較差").font(.footnote).foregroundStyle(.orange) }
++                }
++                if let cross = item.kdx { CrossText(cross: cross) }
++            }
++            .padding(.vertical, 2)
++        }
++
++        private func price(_ title: String, _ value: Double?) -> some View {
++            VStack(alignment: .leading, spacing: 1) {
++                Text(title).font(.caption).foregroundStyle(.secondary)
++                Text(Format.price(value)).font(.callout.bold().monospacedDigit())
++            }
++            .frame(maxWidth: .infinity, alignment: .leading)
++        }
++    }
++
++    struct WatchlistView: View {
++        @ObservedObject var watchlist: Remote<Watchlist>
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    StatusRows(remote: self.watchlist)
++                    if let answer = self.watchlist.answer {
++                        Section {
++                            ForEach(answer.rows) { row in
++                                VStack(alignment: .leading, spacing: 3) {
++                                    HStack {
++                                        Text(row.name).font(.headline)
++                                        Text(row.code).font(.footnote).foregroundStyle(.secondary)
++                                        Spacer()
++                                        if let last = row.sigs.last { Text("金叉 \(String(last.sig.suffix(5)))").font(.footnote.bold()).foregroundStyle(.red) }
++                                    }
++                                    Text(row.why).font(.footnote).foregroundStyle(.secondary)
++                                }
++                            }
++                        } footer: {
++                            Text("\(answer.since) 以後的低檔金叉。這些股票不會自動下單。")
++                        }
++                    }
++                }
++                .refreshable { await self.watchlist.load() }
++                .task { await self.watchlist.load() }
++                .navigationTitle("KD 觀察名單")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++            }
++        }
++    }
++
++    // MARK: 風向
++
++    struct MarketPage: View {
++        @ObservedObject var market: Remote<Market>
++
++        var body: some View {
++            List {
++                StatusRows(remote: self.market)
++                if let market = self.market.answer {
++                    Section {
++                        VStack(alignment: .leading, spacing: 6) {
++                            Label(self.title(market.regime.state), systemImage: self.icon(market.regime.state))
++                                .font(.title2.bold()).foregroundStyle(self.color(market.regime.state))
++                            Text(market.regime.text).font(.subheadline)
++                        }
++                        .padding(.vertical, 4)
++                    } header: {
++                        Text("大盤")
++                    } footer: {
++                        if let day = market.last_day, !day.isEmpty { Text("資料日 \(day)。只整理現況，不預測走勢，也不是推薦。") }
++                    }
++                    if let watch = market.watch { self.watchSections(watch) }
++                    self.flowSection("法人買超的產業", market.inflow)
++                    self.flowSection("法人賣超的產業", market.outflow)
++                    if !market.picks.isEmpty { self.picksSection(market.picks) }
++                }
++            }
++            .refreshable { await self.market.load() }
++            .task { await Stocks.keepFresh({ await self.market.load() }) { 300 } }
++        }
++
++        private func title(_ state: String) -> String { state == "bull" ? "站上月線" : state == "bear" ? "跌破月線" : "資料不足" }
++        private func icon(_ state: String) -> String { state == "bull" ? "arrow.up.right" : state == "bear" ? "arrow.down.right" : "questionmark" }
++        private func color(_ state: String) -> Color { state == "bull" ? .red : state == "bear" ? .green : .secondary }
++
++        @ViewBuilder private func watchSections(_ watch: Market.Watch) -> some View {
++            if let summary = watch.summary {
++                Section {
++                    LabeledContent("加權指數") {
++                        Text("\(Format.number(summary.idx))  \(Format.percent(summary.idx_chg))").foregroundStyle(Format.color(summary.idx_chg)).monospacedDigit()
++                    }
++                    if let days = watch.rows?.suffix(60), days.count > 5 { self.chart(Array(days)) }
++                    LabeledContent("外資現貨") {
++                        Text("\(Format.change(summary.fgn)) 億").foregroundStyle(Format.color(summary.fgn)).monospacedDigit()
++                    }
++                    LabeledContent("外資前 5 天", value: "\(Format.change(summary.fgn5)) 億")
++                    LabeledContent("外資台指期淨單", value: "\(Format.number(summary.fut)) 口")
++                    LabeledContent("融資金額", value: "\(Format.number(summary.fin)) 億（20 天 \(Format.percent(summary.fin_chg20))）")
++                    LabeledContent("融資維持率（估）", value: "\(Format.number(summary.maint, digits: 1))%")
++                    LabeledContent("VIX", value: Format.number(summary.vix, digits: 2))
++                    LabeledContent("成交金額", value: "\(Format.number(summary.amt)) 億")
++                    LabeledContent("漲／跌家數", value: "\(Format.number(summary.up))／\(Format.number(summary.down))")
++                } header: {
++                    Text("落底觀察")
++                } footer: {
++                    Text("資料日 \(summary.date)。融資和 VIX 晚上才公布，可能是前一天的。")
++                }
++            }
++            if let checks = watch.checks, !checks.isEmpty {
++                Section {
++                    ForEach(checks) { check in
++                        VStack(alignment: .leading, spacing: 2) {
++                            Label(check.name, systemImage: check.ok ? "checkmark.circle.fill" : "circle")
++                                .foregroundStyle(check.ok ? Color.orange : Color.primary)
++                            Text(check.rule + (check.value.map { "（現在 \($0)\(check.unit ?? "")）" } ?? "")).font(.footnote).foregroundStyle(.secondary)
++                        }
++                    }
++                } header: {
++                    Text("常見落底訊號 \(checks.filter(\.ok).count)／\(checks.count)")
++                } footer: {
++                    Text("符合越多項不代表一定見底。")
++                }
++            }
++        }
++
++        private func chart(_ days: [Market.Watch.Day]) -> some View {
++            Chart(Array(days.enumerated()), id: \.offset) { index, day in
++                if let value = day.idx {
++                    LineMark(x: .value("日", index), y: .value("指數", value)).foregroundStyle(Color.orange)
++                }
++            }
++            .chartXAxis(.hidden)
++            .chartYScale(domain: .automatic(includesZero: false))
++            .frame(height: 110)
++            .accessibilityLabel("加權指數近 \(days.count) 天走勢")
++        }
++
++        private func flowSection(_ title: String, _ sectors: [Market.Sector]) -> some View {
++            Section {
++                if sectors.isEmpty { Text("沒有資料").foregroundStyle(.secondary) }
++                ForEach(sectors) { sector in
++                    VStack(alignment: .leading, spacing: 3) {
++                        HStack {
++                            Text(sector.name).font(.headline)
++                            Spacer()
++                            Text(Format.percent(sector.flow, digits: 2)).font(.callout.bold().monospacedDigit()).foregroundStyle(Format.color(sector.flow))
++                        }
++                        Text("外資 \(Format.percent(sector.fgn_pct))・投信 \(Format.percent(sector.inv_pct))・近 20 日 \(Format.percent(sector.ret20))")
++                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                        if let top = sector.top, !top.isEmpty {
++                            Text(top.prefix(4).map(\.name).joined(separator: "、")).font(.footnote).foregroundStyle(.secondary)
++                        }
++                    }
++                }
++            } header: {
++                Text(title)
++            } footer: {
++                Text("近 10 個交易日買賣超占成交值的比例。")
++            }
++        }
++
++        private func picksSection(_ picks: [Market.Pick]) -> some View {
++            Section {
++                DisclosureGroup("跌勢中法人仍在買（\(picks.count) 檔）") {
++                    ForEach(picks) { pick in
++                        VStack(alignment: .leading, spacing: 2) {
++                            Text("\(pick.name) \(pick.code)").font(.subheadline.bold())
++                            Text("\(pick.sector ?? "")・外資 \(Format.percent(pick.fgn_pct))・投信 \(Format.percent(pick.inv_pct))・近 20 日 \(Format.percent(pick.ret20))")
++                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // MARK: 定投
++
++    struct AutoPage: View {
++        @ObservedObject var auto: Remote<AutoInvest>
++
++        var body: some View {
++            List {
++                StatusRows(remote: self.auto)
++                if let answer = self.auto.answer {
++                    if let summary = answer.summary {
++                        self.sections(summary)
++                    } else {
++                        Section {
++                            Label("定投摘要還沒開啟", systemImage: "lock").font(.headline)
++                            Text("到網站的「定投」頁輸入 PIN，在「狀態」按「App 摘要：關」把它打開。開啟後有網址和存取碼的人不用 PIN 也看得到，建議先更換存取碼。")
++                                .font(.subheadline).foregroundStyle(.secondary)
++                        }
++                    }
++                }
++            }
++            .refreshable { await self.auto.load() }
++            .task { await Stocks.keepFresh({ await self.auto.load() }) { 60 } }
++        }
++
++        @ViewBuilder private func sections(_ summary: AutoInvest.Summary) -> some View {
++            if let halted = summary.halted, !halted.isEmpty {
++                Section { Label("\(halted) 下單程序異常，當天已停止。請到永豐 App 確認委託。", systemImage: "exclamationmark.octagon.fill").foregroundStyle(.red) }
++            }
++            Section {
++                LabeledContent("已投入", value: Format.money(summary.spent))
++                if let limit = summary.limit, limit > 0 {
++                    ProgressView(value: min(max(summary.spent / limit, 0), 1))
++                    LabeledContent("每月上限", value: Format.money(limit))
++                }
++                LabeledContent("第幾個交易日", value: "\(summary.tradingDay)")
++            } header: {
++                HStack {
++                    Text("本月" + (summary.month.map { "（\($0)）" } ?? ""))
++                    Spacer()
++                    Text(summary.isEnabled ? (summary.isLive ? "正式下單中" : "模擬中") : "已停用")
++                }
++            }
++            Section {
++                LabeledContent("可用", value: Format.money(summary.funds.available))
++                LabeledContent("銀行餘額", value: Format.money(summary.funds.balance))
++                ForEach(Array(summary.funds.settlements.enumerated()), id: \.offset) { _, item in
++                    LabeledContent("\(item.date) 交割", value: Format.signed(item.amount))
++                }
++            } header: {
++                Text("資金")
++            } footer: {
++                if let at = summary.funds.at { Text("查詢時間 \(at)") }
++            }
++            if let value = summary.balance.growth_val_pct {
++                Section {
++                    LabeledContent("成長組占市值", value: "\(Format.number(value, digits: 1))%")
++                    LabeledContent("成長組占投入成本", value: "\(Format.number(summary.balance.growth_cost_pct, digits: 1))%")
++                    LabeledContent("偏離", value: "\(Format.change(summary.balance.drift)) 個百分點")
++                } header: {
++                    Text("進攻／防禦")
++                } footer: {
++                    if let why = summary.balance.why, !why.isEmpty { Text(why) }
++                }
++            }
++            Section("各檔") { ForEach(summary.codes) { self.fund($0) } }
++            Section("最近成交") {
++                if summary.fills.isEmpty { Text("還沒有成交").foregroundStyle(.secondary) }
++                ForEach(Array(summary.fills.enumerated()), id: \.offset) { _, fill in
++                    HStack {
++                        VStack(alignment: .leading, spacing: 2) {
++                            Text(fill.code).font(.headline)
++                            Text("\(fill.t)・\(fill.why)\(fill.live ? "" : "・模擬")").font(.footnote).foregroundStyle(.secondary)
++                        }
++                        Spacer()
++                        VStack(alignment: .trailing, spacing: 2) {
++                            Text("\(Format.number(fill.qty)) 股 @ \(Format.price(fill.price))").font(.callout.monospacedDigit())
++                            Text(Format.money(fill.cost)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                        }
++                    }
++                }
++            }
++        }
++
++        private func fund(_ fund: AutoInvest.Fund) -> some View {
++            VStack(alignment: .leading, spacing: 4) {
++                HStack(alignment: .firstTextBaseline) {
++                    Text(fund.name).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
++                    Spacer()
++                    Text(Format.signed(fund.pnl)).font(.headline.monospacedDigit()).foregroundStyle(Format.color(fund.pnl))
++                }
++                HStack {
++                    Text("\(fund.code)・投入 \(Format.money(fund.invested))").foregroundStyle(.secondary)
++                    Spacer()
++                    Text(Format.percent(fund.ret, digits: 2)).foregroundStyle(Format.color(fund.pnl))
++                }
++                .font(.footnote.monospacedDigit())
++                if fund.base_target > 0 { ProgressView(value: min(max(fund.base_spent / fund.base_target, 0), 1)) }
++                Text("本月固定 \(Format.money(fund.base_spent))／\(Format.money(fund.base_target))・加碼預備金 \(Format.money(fund.reserve))")
++                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++            }
++            .padding(.vertical, 2)
++        }
++    }
++
++    // MARK: 更多
++
++    struct MorePage: View {
++        @ObservedObject var host: Host
++        @ObservedObject var alerts: Remote<Alerts>
++        @ObservedObject var system: Remote<System>
++        @State private var isAllowed = true
++
++        var body: some View {
++            List {
++                self.noticeSections
++                self.alertSection
++                self.systemSections
++            }
++            .refreshable { await self.load() }
++            .task { await Stocks.keepFresh({ await self.load() }) { 60 } }
++        }
++
++        private func load() async {
++            let settings = await UNUserNotificationCenter.current().notificationSettings()
++            self.isAllowed = settings.authorizationStatus != .denied
++            await self.host.checkNotices()
++            await self.alerts.load()
++            await self.system.load()
++        }
++
++        @ViewBuilder private var noticeSections: some View {
++            if !self.isAllowed {
++                Section { Label("通知沒有開啟。請到「設定 → 通知 → 隨身匣」允許。", systemImage: "bell.slash").foregroundStyle(.orange) }
++            }
++            Section {
++                if let error = self.host.noticeError { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
++                if self.host.notices.isEmpty { Text("還沒有通知").foregroundStyle(.secondary) }
++                ForEach(self.host.notices.prefix(3)) { self.notice($0) }
++                if self.host.notices.count > 3 {
++                    DisclosureGroup("更早的通知（\(self.host.notices.count - 3) 則）") {
++                        ForEach(self.host.notices.dropFirst(3)) { self.notice($0) }
++                    }
++                }
++                Button("傳一則測試通知") { Task { await Host.notify(id: "stocks-test", body: "看到這則，表示通知可以用。") } }
++            } header: {
++                Text("通知")
++            } footer: {
++                Text("App 留在背景時，大約每分鐘檢查一次並跳通知。把 App 滑掉、手機重開機，或 iOS 收回資源後就會停止，要再打開 App。重要通知請保留 LINE。")
++            }
++        }
++
++        private func notice(_ notice: Notice) -> some View {
++            VStack(alignment: .leading, spacing: 4) {
++                Text(notice.at).font(.footnote).foregroundStyle(.secondary)
++                Text(notice.text).font(.subheadline).textSelection(.enabled)
++            }
++            .padding(.vertical, 2)
++        }
++
++        private var alertSection: some View {
++            Section {
++                if let error = self.alerts.error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
++                if let answer = self.alerts.answer {
++                    if answer.items.isEmpty { Text("沒有設定到價提醒").foregroundStyle(.secondary) }
++                    ForEach(Array(answer.items.enumerated()), id: \.offset) { _, item in
++                        HStack {
++                            VStack(alignment: .leading, spacing: 2) {
++                                Text("\(item.name ?? "") \(item.code)").font(.headline)
++                                Text(item.rule).font(.footnote).foregroundStyle(.secondary)
++                            }
++                            Spacer()
++                            if !item.enabled { Text("已停用").font(.footnote).foregroundStyle(.secondary) }
++                        }
++                    }
++                }
++            } header: {
++                Text("到價提醒")
++            } footer: {
++                if let sending = self.alerts.answer?.notify {
++                    Text("LINE 今天發了 \(sending.today_sent)／\(sending.cfg.daily_cap ?? 0) 則，本月 \(sending.month_sent)／\(sending.cfg.monthly_cap ?? 0) 則。超過的只會送到 App。")
++                }
++            }
++        }
++
++        @ViewBuilder private var systemSections: some View {
++            StatusRows(remote: self.system)
++            if let system = self.system.answer {
++                Section("主機") {
++                    Label(system.health.ok ? "運作正常" : (system.health.why ?? "有異常"), systemImage: system.health.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
++                        .foregroundStyle(system.health.ok ? Color.green : Color.red)
++                    LabeledContent("市場", value: system.health.phase_txt ?? "—")
++                    LabeledContent("已執行", value: system.uptime)
++                    LabeledContent("程式版本", value: system.build?.newest ?? "—")
++                    let late = (system.data?.items ?? []).filter { $0.ok == false }
++                    ForEach(late, id: \.name) { item in
++                        Label("\(item.name) 還沒更新（最新 \(item.last ?? "無")）", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
++                    }
++                    if !system.log.isEmpty {
++                        DisclosureGroup("異常訊息（\(system.log.count) 則）") {
++                            ForEach(Array(system.log.suffix(20).reversed().enumerated()), id: \.offset) { _, message in
++                                VStack(alignment: .leading, spacing: 2) {
++                                    Text(message.t).font(.caption).foregroundStyle(.secondary)
++                                    Text(message.msg).font(.footnote)
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index be3831bf..9c087bd9 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -2,19 +2,34 @@
+ //  StocksScreen.swift
+ //
+ 
++import Charts
++import LocalAuthentication
+ import SwiftUI
+ 
+ @available(iOS 17.0, *)
+ extension Stocks {
+     enum Format {
++        /// Prices, counts and percentages always show; amounts can be hidden.
++        static let hiddenKey = "Features.stocks.hideAmounts"
++        private static var isHidden: Bool { UserDefaults.standard.bool(forKey: Self.hiddenKey) }
++
++        static func number(_ value: Double?, digits: Int = 0) -> String {
++            value.map { $0.formatted(.number.precision(.fractionLength(0...digits))) } ?? "—"
++        }
+         static func money(_ value: Double?) -> String {
+-            value.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—"
++            guard let value else { return "—" }
++            return Self.isHidden ? "＊＊＊" : value.formatted(.number.precision(.fractionLength(0)))
+         }
+         static func signed(_ value: Double?) -> String {
+-            value.map { $0.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false))) } ?? "—"
++            guard let value else { return "—" }
++            return Self.isHidden ? "＊＊＊" : value.formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)))
+         }
+-        static func price(_ value: Double?) -> String {
+-            value.map { $0.formatted(.number.precision(.fractionLength(0...2))) } ?? "—"
++        static func tenThousands(_ value: Double) -> String {
++            Self.isHidden ? "＊＊＊" : (value / 10_000).formatted(.number.precision(.fractionLength(0...1))) + " 萬"
++        }
++        static func price(_ value: Double?) -> String { Self.number(value, digits: 2) }
++        static func change(_ value: Double?, digits: Int = 1) -> String {
++            value.map { $0.formatted(.number.precision(.fractionLength(0...digits)).sign(strategy: .always(includingZero: false))) } ?? "—"
+         }
+         static func percent(_ value: Double?, digits: Int = 1) -> String {
+             value.map { ($0 / 100).formatted(.percent.precision(.fractionLength(digits)).sign(strategy: .always(includingZero: false))) } ?? "—"
+@@ -23,9 +38,6 @@ extension Stocks {
+             guard let value, let base, base > 0 else { return "" }
+             return Self.percent(value / base * 100, digits: 2)
+         }
+-        static func tenThousands(_ value: Double) -> String {
+-            (value / 10_000).formatted(.number.precision(.fractionLength(0...1))) + " 萬"
+-        }
+         /// Red for a gain and green for a loss, as in Taiwan.
+         static func color(_ value: Double?) -> Color {
+             guard let value, value != 0 else { return .secondary }
+@@ -33,67 +45,116 @@ extension Stocks {
+         }
+     }
+ 
++    /// Face ID, or the passcode when Face ID is not available.
++    enum Lock {
++        static let key = "Features.stocks.lock"
++        /// On unless switched off. A phone without a passcode has nothing to ask for.
++        static var isOn: Bool {
++            (UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true)
++                && LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
++        }
++        static func unlock() async -> Bool {
++            (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "查看台股資料")) == true
++        }
++    }
++
+     struct StocksScreen: View {
+         private enum Page: String, CaseIterable, Identifiable {
+-            case assets = "資產", kd = "KD", notices = "通知"
++            case assets = "資產", kd = "KD", market = "風向", auto = "定投", more = "更多"
+             var id: Self { self }
+         }
+ 
+         @ObservedObject private var host = Host.shared
+         @State private var page = Page.assets
+         @State private var isShowingSettings = false
++        @State private var isLocked = Lock.isOn
++        @AppStorage(Format.hiddenKey) private var isHidden = false
+ 
+         var body: some View {
+             Group {
+-                if self.host.address == nil {
++                if self.isLocked {
+                     ContentUnavailableView {
+-                        Label("連接你的主機", systemImage: "server.rack")
+-                    } description: {
+-                        Text("貼上監控網站的網址，就能在這裡看資產、KD 和通知。計算和下單都在主機上進行。")
++                        Label("台股已鎖住", systemImage: "lock.fill")
+                     } actions: {
+-                        Button("設定網址") { self.isShowingSettings = true }.buttonStyle(.borderedProminent)
++                        Button("解鎖") { self.unlock() }.buttonStyle(.borderedProminent)
+                     }
+                 } else {
+-                    VStack(spacing: 0) {
+-                        HStack(spacing: 12) {
+-                            Picker("頁面", selection: self.$page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
+-                                .pickerStyle(.segmented)
+-                            Button { self.isShowingSettings = true } label: { Image(systemName: "gearshape") }
+-                                .accessibilityLabel("設定")
+-                        }
+-                        .padding(.horizontal).padding(.vertical, 8)
++                    self.content.sheet(isPresented: self.$isShowingSettings) { SettingsView(host: self.host) }
++                }
++            }
++            .onAppear { self.unlock() }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
++                self.isLocked = Lock.isOn
++            }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
++                self.unlock()
++            }
++        }
++
++        private func unlock() {
++            guard self.isLocked else { return }
++            Task { if await Lock.unlock() { self.isLocked = false } }
++        }
++
++        @ViewBuilder private var content: some View {
++            if self.host.address == nil {
++                ContentUnavailableView {
++                    Label("連接你的主機", systemImage: "server.rack")
++                } description: {
++                    Text("貼上監控網站的網址，就能在這裡看資產、KD 和通知。計算和下單都在主機上進行。")
++                } actions: {
++                    Button("設定網址") { self.isShowingSettings = true }.buttonStyle(.borderedProminent)
++                }
++            } else {
++                VStack(spacing: 0) {
++                    HStack(spacing: 14) {
++                        Picker("頁面", selection: self.$page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
++                            .pickerStyle(.segmented)
++                        Button { self.isHidden.toggle() } label: { Image(systemName: self.isHidden ? "eye.slash" : "eye") }
++                            .accessibilityLabel(self.isHidden ? "顯示金額" : "隱藏金額")
++                        Button { self.isShowingSettings = true } label: { Image(systemName: "gearshape") }
++                            .accessibilityLabel("設定")
++                    }
++                    .padding(.horizontal).padding(.vertical, 8)
++                    Group {
+                         switch self.page {
+-                        case .assets:  AssetsPage(host: self.host)
+-                        case .kd:      KDPage(host: self.host)
+-                        case .notices: NoticesPage(host: self.host)
++                        case .assets: AssetsPage(holdings: self.host.portfolio, days: self.host.days)
++                        case .kd:     KDPage(holdings: self.host.portfolio, spread: self.host.spread)
++                        case .market: MarketPage(market: self.host.market)
++                        case .auto:   AutoPage(auto: self.host.auto)
++                        case .more:   MorePage(host: self.host, alerts: self.host.alerts, system: self.host.system)
+                         }
+                     }
+-                    .background(Color(uiColor: .systemGroupedBackground))
++                    // Amounts are formatted while drawing, so draw again when they are hidden or shown.
++                    .id(self.isHidden)
+                 }
++                .background(Color(uiColor: .systemGroupedBackground))
+             }
+-            .sheet(isPresented: self.$isShowingSettings) { SettingsView(host: self.host) }
+-            .task(id: self.host.address?.text) { await self.keepFresh() }
+         }
++    }
+ 
+-        /// Every 10 seconds while the market is open, like the host's page.
+-        private func keepFresh() async {
+-            guard self.host.address != nil else { return }
+-            while !Task.isCancelled {
+-                if UIApplication.shared.applicationState == .active { await self.host.refresh() }
+-                let pause: UInt64 = self.host.portfolio?.isTrading == true ? 10 : 60
+-                try? await Task.sleep(nanoseconds: pause * 1_000_000_000)
+-            }
++    /// Loads again and again while a page is on screen.
++    @MainActor
++    static func keepFresh(_ load: @MainActor () async -> Void, every seconds: @MainActor () -> Int) async {
++        while !Task.isCancelled {
++            if UIApplication.shared.applicationState == .active { await load() }
++            try? await Task.sleep(nanoseconds: UInt64(seconds()) * 1_000_000_000)
+         }
+     }
+ 
+-    /// Shows the last error above whatever could still be loaded.
+-    struct StatusRows: View {
+-        @ObservedObject var host: Host
++    /// The last error, above whatever was loaded before.
++    struct StatusRows<Answer: Decodable>: View {
++        @ObservedObject var remote: Remote<Answer>
+ 
+         var body: some View {
+-            if let error = self.host.error {
+-                Section { Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) }
+-            } else if self.host.portfolio == nil {
++            if let error = self.remote.error {
++                Section {
++                    Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.orange)
++                    if self.remote.answer != nil, let date = self.remote.date {
++                        Text("下面是 \(date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())) 的資料。").font(.subheadline)
++                    }
++                }
++            } else if self.remote.answer == nil {
+                 Section { HStack(spacing: 10) { ProgressView(); Text("讀取中…").foregroundStyle(.secondary) } }
+             }
+         }
+@@ -105,15 +166,17 @@ extension Stocks {
+             var id: Self { self }
+         }
+ 
+-        @ObservedObject var host: Host
++        @ObservedObject var holdings: Remote<Portfolio>
++        @ObservedObject var days: Remote<AssetDays>
+         @AppStorage("Features.stocks.order") private var order = Order.value
+         @State private var selected: Portfolio.Row?
+ 
+         var body: some View {
+             List {
+-                StatusRows(host: self.host)
+-                if let portfolio = self.host.portfolio {
++                StatusRows(remote: self.holdings)
++                if let portfolio = self.holdings.answer {
+                     Section { SummaryCard(portfolio: portfolio) } footer: { Text(self.footer(portfolio)) }
++                    if let days = self.days.answer?.rows { self.trend(days) }
+                     self.warnings(portfolio)
+                     Section {
+                         if portfolio.rows.isEmpty { Text("主機上目前沒有持股。").foregroundStyle(.secondary) }
+@@ -134,12 +197,38 @@ extension Stocks {
+                     }
+                 }
+             }
+-            .refreshable { await self.host.refresh() }
++            .refreshable { await self.holdings.load() }
+             .sheet(item: self.$selected) { HoldingDetail(row: $0) }
++            .task { await self.days.load() }
++            // Every 10 seconds while the market is open, like the host's page.
++            .task { await Stocks.keepFresh({ await self.holdings.load() }) { self.holdings.answer?.isTrading == true ? 10 : 60 } }
++        }
++
++        private func trend(_ days: [AssetDays.Day]) -> some View {
++            Section {
++                if days.count < 2 {
++                    Text("主機每個交易日收盤後記一次，累積兩天就會畫出來。").font(.subheadline).foregroundStyle(.secondary)
++                } else {
++                    Chart(days) { day in
++                        LineMark(x: .value("日期", day.date), y: .value("元", day.value), series: .value("項目", "總市值"))
++                            .foregroundStyle(by: .value("項目", "總市值"))
++                        LineMark(x: .value("日期", day.date), y: .value("元", day.cost), series: .value("項目", "總成本"))
++                            .foregroundStyle(by: .value("項目", "總成本"))
++                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
++                    }
++                    .chartForegroundStyleScale(["總市值": Color.blue, "總成本": Color.gray])
++                    .chartYScale(domain: .automatic(includesZero: false))
++                    .chartYAxis(UserDefaults.standard.bool(forKey: Format.hiddenKey) ? .hidden : .automatic)
++                    .frame(height: 180)
++                }
++            } header: {
++                Text("資產走勢")
++            }
+         }
+ 
+         @ViewBuilder private func warnings(_ portfolio: Portfolio) -> some View {
+-            let rows = portfolio.rows.filter { !$0.alerts.isEmpty }
++            let rows = portfolio.rows.filter { !$0.alerts.isEmpty }.sorted { $0.isSerious && !$1.isSerious }
++            let serious = rows.filter(\.isSerious).count
+             let risks = portfolio.risks ?? []
+             if !rows.isEmpty || !risks.isEmpty {
+                 Section {
+@@ -147,12 +236,13 @@ extension Stocks {
+                         ForEach(risks, id: \.self) { Text($0).font(.subheadline) }
+                         ForEach(rows) { row in
+                             VStack(alignment: .leading, spacing: 2) {
+-                                Text("\(row.name) \(row.code)").font(.subheadline.bold())
++                                Text("\(row.name) \(row.code)").font(.subheadline.bold()).foregroundStyle(row.isSerious ? Color.orange : Color.primary)
+                                 ForEach(row.alerts, id: \.self) { Text($0).font(.subheadline).foregroundStyle(.secondary) }
+                             }
+                         }
+                     } label: {
+-                        Label("\(risks.count + rows.count) 項要留意", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
++                        Label("\(risks.count + rows.count) 項要留意" + (serious > 0 ? "，\(serious) 檔較嚴重" : ""), systemImage: "exclamationmark.triangle.fill")
++                            .foregroundStyle(serious > 0 ? Color.orange : Color.secondary)
+                     }
+                 }
+             }
+@@ -223,8 +313,8 @@ extension Stocks {
+             VStack(alignment: .leading, spacing: 3) {
+                 HStack(alignment: .firstTextBaseline, spacing: 5) {
+                     Text(self.row.name).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+-                    if !self.row.alerts.isEmpty {
+-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).accessibilityLabel("有警訊")
++                    if self.row.isSerious {
++                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).accessibilityLabel("有較嚴重的警訊")
+                     }
+                     Spacer(minLength: 8)
+                     Text(Format.signed(self.row.profit)).font(.headline.monospacedDigit()).foregroundStyle(Format.color(self.row.profit)).fixedSize()
