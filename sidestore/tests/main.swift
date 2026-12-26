@@ -63,18 +63,18 @@ defaults.removePersistentDomain(forName: suite)
 
 let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
 let stocks = FeatureStore(id: "stocks", root: root), house = FeatureStore(id: "house", root: root)
-check("nothing saved yet", try stocks.load([String].self, from: "list") == nil)
+try check("nothing saved yet", try stocks.load([String].self, from: "list") == nil)
 try stocks.save(["2903"], to: "list")
 try house.save(["南區"], to: "list")
-check("saved data comes back", try stocks.load([String].self, from: "list") == ["2903"])
+try check("saved data comes back", try stocks.load([String].self, from: "list") == ["2903"])
 let broken = Data("{oops".utf8)
 try broken.write(to: stocks.directory.appendingPathComponent("list.json"))
 var savedAs: String?
 do { _ = try stocks.load([String].self, from: "list") } catch FeatureStore.StoreError.damaged(let name) { savedAs = name }
 check("damaged data is reported", savedAs != nil)
 check("damaged data is kept", savedAs.map { (try? Data(contentsOf: stocks.directory.appendingPathComponent($0))) == broken } ?? false)
-check("the feature starts over", try stocks.load([String].self, from: "list") == nil)
-check("the other feature is untouched", try house.load([String].self, from: "list") == ["南區"])
+try check("the feature starts over", try stocks.load([String].self, from: "list") == nil)
+try check("the other feature is untouched", try house.load([String].self, from: "list") == ["南區"])
 try FileManager.default.removeItem(at: root)
 
 exit(failed == 0 ? 0 : 1)
