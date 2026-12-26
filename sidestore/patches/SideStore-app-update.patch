@@ -22363,3 +22363,69 @@ index 21de409e..11b07123 100644
      }
  
      private func row(_ feature: PersonalFeature) -> some View {
+diff --git a/SideStore/Features/JoyRoute/Core.swift b/SideStore/Features/JoyRoute/Core.swift
+index 64bb1184..51a51034 100644
+--- a/SideStore/Features/JoyRoute/Core.swift
++++ b/SideStore/Features/JoyRoute/Core.swift
+@@ -12,7 +12,7 @@ extension JoyRoute {
+             let text: String
+             switch code {
+             case -2: text = "無法辨識這個配對檔，請重新產生後再匯入。"
+-            case -3: text = "連不到本機服務。請確認 WireGuard 的 SideStore 隧道已開啟，並連上 Wi-Fi 再試。"
++            case -3: text = "連不到本機服務。WireGuard 要開「SideStore」那條隧道（127.0.0.1:51820），開成舊的 JoyRoute 那條就會連不到。也請確認已連上 Wi-Fi。"
+             case -4: text = "iPhone 拒絕這個配對檔。它可能已失效，請用電腦重新產生一份。"
+             case -5: text = "開發者通道建立失敗。請把 WireGuard 的 SideStore 隧道關掉再打開，然後重試。"
+             case -6: text = "開發者映像無法使用。請確認網路正常、開發者模式已開啟。"
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index 87ab4bea..5e5adf5c 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -10,7 +10,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+     case joyroute
+     case stocks
+     case house
+-    case artale
+     case jobs
+ 
+     var id: String { self.rawValue }
+@@ -20,7 +19,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return "模擬定位"
+         case .stocks:   return "台股"
+         case .house:    return "看房"
+-        case .artale:   return "Artale"
+         case .jobs:     return "求職"
+         }
+     }
+@@ -30,7 +28,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return "定點、搖桿與路線"
+         case .stocks:   return "持股分帳與買賣價位"
+         case .house:    return "物件紀錄與比較"
+-        case .artale:   return "角色進度與練功筆記"
+         case .jobs:     return "職缺與面試進度"
+         }
+     }
+@@ -40,7 +37,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return "location.fill"
+         case .stocks:   return "chart.line.uptrend.xyaxis"
+         case .house:    return "house.fill"
+-        case .artale:   return "gamecontroller.fill"
+         case .jobs:     return "briefcase.fill"
+         }
+     }
+@@ -50,7 +46,6 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .joyroute: return .teal
+         case .stocks:   return .red
+         case .house:    return .orange
+-        case .artale:   return .green
+         case .jobs:     return .blue
+         }
+     }
+@@ -62,7 +57,7 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+             return JoyRoute.makeView()
+         case .stocks:
+             return Stocks.makeView()
+-        case .house, .artale, .jobs:
++        case .house, .jobs:
+             return AnyView(FeaturePlaceholderView(feature: self))
+         }
+     }
