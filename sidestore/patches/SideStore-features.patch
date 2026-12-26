@@ -249,7 +249,7 @@ index 00000000..a1462104
 +}
 diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
 new file mode 100644
-index 00000000..a04352f4
+index 00000000..a4aed692
 --- /dev/null
 +++ b/SideStore/Features/FeaturesViewController.swift
 @@ -0,0 +1,214 @@
@@ -311,7 +311,7 @@ index 00000000..a04352f4
 +                Text("停用不會刪除資料。功能造成 App 閃退時會自動停用，可在這裡重新開啟。")
 +            }
 +            Section {
-+                Button("SideStore News", action: self.openNews)
++                SwiftUI.Button("SideStore News", action: self.openNews)
 +            }
 +        }
 +        .listStyle(.insetGrouped)
@@ -319,7 +319,7 @@ index 00000000..a04352f4
 +
 +    private func row(_ feature: PersonalFeature) -> some View {
 +        let status = self.model.status(of: feature)
-+        return Button {
++        return SwiftUI.Button {
 +            self.open(feature)
 +        } label: {
 +            HStack(spacing: 14) {
