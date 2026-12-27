@@ -1,0 +1,199 @@
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 3bab991c..1cdafcc4 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -472,10 +472,42 @@ extension Stocks {
+             let src: String
+             let amount: Double
+         }
++        /// One stock of the KD orders, or all of them together with an empty code.
++        struct Check: Decodable, Identifiable {
++            let code: String
++            let name: String
++            /// Completed round trips, and how many of them a verdict takes.
++            let n: Int
++            let need: Int
++            let win: Int
++            let open: Int
++            let mine: Double?
++            let diff: Double?
++            /// Realized profit, and the fees and tax already taken from it.
++            let real: Double
++            let costs: Double
++            let verdict: String
++            var id: String { self.code }
++            var advice: String {
++                switch self.verdict {
++                case "keep":  return "留"
++                case "watch": return "觀察"
++                case "stop":  return "考慮停"
++                default:      return self.n < self.need ? "資料不足，還差 \(self.need - self.n) 筆" : "缺收盤價"
++                }
++            }
++            /// Percent of the profit before costs. Nil when there was none.
++            var costShare: Double? {
++                let gross = self.real + self.costs
++                return gross > 0 ? (self.costs / gross * 100).rounded() : nil
++            }
++        }
+         /// True until it is switched on behind the PIN on the host's own page.
+         let off: Bool?
+         let day: String?
+         let groups: [Group]?
++        let kd_all: Check?
++        let kd: [Check]?
+         let months: [Month]?
+         let divs: [Dividend]?
+     }
+diff --git a/SideStore/Features/Stocks/StocksCheckScreen.swift b/SideStore/Features/Stocks/StocksCheckScreen.swift
+new file mode 100644
+index 00000000..f70ca0b7
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksCheckScreen.swift
+@@ -0,0 +1,100 @@
++//
++//  StocksCheckScreen.swift
++//
++//  Whether each stock the KD orders trade earns its keep, after costs and against 0050.
++//  Advice only: nothing here changes an order. The host works out the numbers and the verdict.
++//
++
++import SwiftUI
++
++@available(iOS 17.0, *)
++extension Stocks {
++    struct CheckView: View {
++        @ObservedObject var score: Remote<Score>
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    StatusRows(remote: self.score)
++                    if let score = self.score.answer {
++                        if score.off == true {
++                            ScoreOffSection()
++                        } else if let all = score.kd_all {
++                            Section {
++                                self.row(all)
++                            } header: {
++                                Text("整體")
++                            } footer: {
++                                Text("算到 \(score.day ?? "—") 收盤，持有中的用收盤價估。")
++                            }
++                            Section {
++                                ForEach(score.kd ?? []) { self.row($0) }
++                            } header: {
++                                Text("各檔（賺最少的在前）")
++                            } footer: {
++                                Text("""
++                                    留：有賺，而且不輸同一天改買 0050。
++                                    考慮停：賠錢，也輸 0050。
++                                    觀察：介於中間。
++                                    單檔賣出滿 8 筆、整體滿 20 筆才下結論；單檔一年約 5 筆，要等比較久，先看整體。
++                                    只是建議，不會停單或改規則。
++                                    手續費用牌告費率算，不含券商退佣。
++                                    """)
++                            }
++                        } else if score.groups != nil {
++                            Section { Text(score.kd == nil ? "主機還沒有這個功能，需要先更新主機程式。" : "還沒有 KD 自動買賣紀錄。").foregroundStyle(.secondary) }
++                        }
++                    }
++                }
++                .navigationTitle("KD 健檢")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++                .refreshable { await self.score.load() }
++                .task { await self.score.load() }
++            }
++        }
++
++        private func row(_ check: Score.Check) -> some View {
++            VStack(alignment: .leading, spacing: 5) {
++                HStack {
++                    Text(check.name).font(.headline)
++                    Text(check.code).font(.footnote).foregroundStyle(.secondary)
++                    Spacer()
++                    Text(check.advice).font(.footnote.bold()).foregroundStyle(self.color(check.verdict))
++                }
++                LabeledContent("損益（扣費後）") {
++                    Text(Format.signed(check.mine)).bold().foregroundStyle(Format.color(check.mine))
++                }
++                LabeledContent("比 0050") {
++                    Text(Format.signed(check.diff)).foregroundStyle(Format.color(check.diff))
++                }
++                if check.n > 0 {
++                    LabeledContent("手續費和稅", value: Format.money(check.costs) + (check.costShare.map { "（毛利的 \(Format.number($0))%）" } ?? ""))
++                }
++                Text("賣出 \(check.n) 筆，賺 \(check.win) 筆" + (check.open > 0 ? "・持有中" + (check.code.isEmpty ? " \(check.open) 檔" : "") : ""))
++                    .font(.footnote).foregroundStyle(.secondary)
++            }
++            .font(.callout.monospacedDigit())
++            .padding(.vertical, 2)
++        }
++
++        private func color(_ verdict: String) -> Color {
++            switch verdict {
++            case "keep": .green
++            case "stop", "watch": .orange
++            default: .secondary
++            }
++        }
++    }
++
++    struct ScoreOffSection: View {
++        var body: some View {
++            Section {
++                Label("還沒開啟", systemImage: "lock").font(.headline)
++                Text("跟定投摘要共用一個開關：到網站的「定投」頁輸入 PIN，在「狀態」按「App 摘要：關」把它打開。")
++                    .font(.subheadline).foregroundStyle(.secondary)
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index 310d02d5..0d5676cd 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -9,7 +9,7 @@ import SwiftUI
+ extension Stocks {
+     struct KDPage: View {
+         private enum Sheet: String, Identifiable {
+-            case spreads, watchlist, trading
++            case check, spreads, watchlist, trading
+             var id: Self { self }
+         }
+ 
+@@ -33,6 +33,7 @@ extension Stocks {
+                     Section { Text("主機沒有提供 KD 資料。").foregroundStyle(.secondary) }
+                 }
+                 Section {
++                    Button("KD 健檢（該留還是該停）") { self.sheet = .check }
+                     Button("區間價差清單") { self.sheet = .spreads }
+                     Button("KD 觀察名單") { self.sheet = .watchlist }
+                     Button("交易設定（需要 PIN）") { self.sheet = .trading }
+@@ -44,6 +45,7 @@ extension Stocks {
+             }
+             .sheet(item: self.$sheet) { sheet in
+                 switch sheet {
++                case .check:     CheckView(score: Host.shared.score)
+                 case .spreads:   SpreadsView(spread: self.spread)
+                 case .watchlist: WatchlistView(watchlist: Host.shared.watchlist)
+                 case .trading:   TradeSettingsView(spread: self.spread)
+diff --git a/SideStore/Features/Stocks/StocksScoreScreen.swift b/SideStore/Features/Stocks/StocksScoreScreen.swift
+index 258b9780..fb32bb70 100644
+--- a/SideStore/Features/Stocks/StocksScoreScreen.swift
++++ b/SideStore/Features/Stocks/StocksScoreScreen.swift
+@@ -20,11 +20,7 @@ extension Stocks {
+                     StatusRows(remote: self.score)
+                     if let score = self.score.answer {
+                         if score.off == true {
+-                            Section {
+-                                Label("還沒開啟", systemImage: "lock").font(.headline)
+-                                Text("跟定投摘要共用一個開關：到網站的「定投」頁輸入 PIN，在「狀態」按「App 摘要：關」把它打開。")
+-                                    .font(.subheadline).foregroundStyle(.secondary)
+-                            }
++                            ScoreOffSection()
+                         } else {
+                             self.comparison(score)
+                             self.dividends(score)
