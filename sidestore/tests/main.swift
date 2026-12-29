@@ -215,7 +215,7 @@ func testStockPages() throws {
       {"code":"2","name":"乙","n":9,"need":8,"win":2,"open":0,"mine":-50,"bench":1,"diff":-51,"since":"2026-12-01","real":-50,"costs":20,"verdict":"stop"},
       {"code":"3","name":"丙","n":9,"need":8,"win":2,"open":1,"mine":null,"bench":null,"diff":null,"since":"2026-12-01","real":0,"costs":0,"verdict":"few"}]}
     """).kd ?? []
-    check("KD check", checks.map(\.advice) == ["資料不足，還差 5 筆", "考慮停", "缺收盤價"] && checks.map(\.costShare) == [20, nil, nil])
+    check("KD check", checks.map(\.advice) == ["還差 5 筆", "考慮停", "缺收盤價"] && checks.map(\.costShare) == [20, nil, nil])
 
     let system = try read(S.System.self, #"{"health":{"ok":true,"why":"","phase_txt":"休市","data_time":"","uptime_sec":7300},"log":[],"data":{"error":"x"},"build":{"version":"1","newest":"2026-12-26 11:31"},"mem":{}}"#)
     check("system", system.uptime == "2 小時" && system.data?.items == nil && system.build?.newest == "2026-12-26 11:31")

@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上十七處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上十八處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -24,6 +24,7 @@
 15. `patches/SideStore-stocks-fixes.patch`：定投各檔顯示股數與均價；設定 Bark 時切換 App，加密金鑰不再改變，步驟說明改成新版 Bark 的介面。
 16. `patches/SideStore-stocks-score.patch`：成績單。自動下單的損益跟同一天改買 0050 比，加上定投的股息預估；都由主機計算，App 只讀取。
 17. `patches/SideStore-stocks-check.patch`：KD 健檢。每檔 KD 自動單扣費後的損益、費用占毛利多少、跟 0050 比，以及留／觀察／考慮停的建議；只讀取，不會改到下單。
+18. `patches/SideStore-refresh-on-open.patch`：台股解鎖後馬上讀取最新資料（原本 Face ID 剛通過時會漏掉第一次讀取）；續簽提示補上 Wi-Fi。
 
 ## 發佈新版
 

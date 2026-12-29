@@ -1,0 +1,56 @@
+diff --git a/SideStore/AutoRefresh/AutoRefreshManager.swift b/SideStore/AutoRefresh/AutoRefreshManager.swift
+index 6ab31b02..d9ce1c46 100644
+--- a/SideStore/AutoRefresh/AutoRefreshManager.swift
++++ b/SideStore/AutoRefresh/AutoRefreshManager.swift
+@@ -79,7 +79,7 @@ final class AutoRefreshManager {
+ 
+         guard await self.waitForDevice() else {
+             debugLog("[AutoRefresh] The device can't be reached; not refreshing.")
+-            self.show("這次沒有自動續簽", detail: "請確認 WireGuard 已連線，再重新開啟 App。" + Self.expiry(dates))
++            self.show("這次沒有自動續簽", detail: "請連上 Wi-Fi、確認 WireGuard 已連線，再重新開啟 App。" + Self.expiry(dates))
+             return
+         }
+ 
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 1cdafcc4..1b396415 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -493,7 +493,7 @@ extension Stocks {
+                 case "keep":  return "留"
+                 case "watch": return "觀察"
+                 case "stop":  return "考慮停"
+-                default:      return self.n < self.need ? "資料不足，還差 \(self.need - self.n) 筆" : "缺收盤價"
++                default:      return self.n < self.need ? "還差 \(self.need - self.n) 筆" : "缺收盤價"
+                 }
+             }
+             /// Percent of the profit before costs. Nil when there was none.
+diff --git a/SideStore/Features/Stocks/StocksCheckScreen.swift b/SideStore/Features/Stocks/StocksCheckScreen.swift
+index f70ca0b7..bb1adedd 100644
+--- a/SideStore/Features/Stocks/StocksCheckScreen.swift
++++ b/SideStore/Features/Stocks/StocksCheckScreen.swift
+@@ -37,7 +37,7 @@ extension Stocks {
+                                     留：有賺，而且不輸同一天改買 0050。
+                                     考慮停：賠錢，也輸 0050。
+                                     觀察：介於中間。
+-                                    單檔賣出滿 8 筆、整體滿 20 筆才下結論；單檔一年約 5 筆，要等比較久，先看整體。
++                                    還差 N 筆：資料不足，單檔賣出滿 8 筆、整體滿 20 筆才下結論；單檔一年約 5 筆，要等比較久，先看整體。
+                                     只是建議，不會停單或改規則。
+                                     手續費用牌告費率算，不含券商退佣。
+                                     """)
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 1746c428..b1e4dab2 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -137,8 +137,10 @@ extension Stocks {
+     @MainActor
+     static func keepFresh(_ load: @MainActor () async -> Void, every seconds: @MainActor () -> Int) async {
+         while !Task.isCancelled {
+-            if UIApplication.shared.applicationState == .active { await load() }
+-            try? await Task.sleep(nanoseconds: UInt64(seconds()) * 1_000_000_000)
++            // Not "== .active": the app is still inactive when Face ID has just unlocked the page.
++            let isVisible = UIApplication.shared.applicationState != .background
++            if isVisible { await load() }
++            try? await Task.sleep(nanoseconds: UInt64(isVisible ? seconds() : 1) * 1_000_000_000)
+         }
+     }
+ 
