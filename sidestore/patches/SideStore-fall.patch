@@ -1,0 +1,443 @@
+diff --git a/SideStore/Features/JoyRoute/AppModel.swift b/SideStore/Features/JoyRoute/AppModel.swift
+index 5116e5f6..ac7d22b7 100644
+--- a/SideStore/Features/JoyRoute/AppModel.swift
++++ b/SideStore/Features/JoyRoute/AppModel.swift
+@@ -22,6 +22,7 @@ extension JoyRoute {
+         @Published var waypoints: [CLLocationCoordinate2D] = []
+         @Published var savedRoutes: [SavedRoute] = []
+         @Published var savedPlaces: [SavedPlace] = []
++        @Published private(set) var recentPlaces: [SavedPlace] = []
+         /// 每次從清單選了地點就加一，讓地圖移過去。
+         @Published private(set) var focusRequest = 0
+         @Published var status = JRStatus() {
+@@ -57,6 +58,7 @@ extension JoyRoute {
+             do {
+                 savedRoutes = try Storage.loadRoutes()
+                 savedPlaces = try Storage.loadPlaces()
++                recentPlaces = try Storage.loadRecentPlaces()
+                 try Core.load()
+             } catch {
+                 alert = error.localizedDescription
+@@ -211,9 +213,10 @@ extension JoyRoute {
+             if isActive {
+                 Core.teleport(target)
+             } else {
+-                _ = await ensureStarted(at: target)
++                guard await ensureStarted(at: target) else { return }
+             }
+             status = Core.status()
++            await remember(target)
+         }
+ 
+         func startRoute() async {
+@@ -328,6 +331,29 @@ extension JoyRoute {
+             focusRequest += 1
+         }
+ 
++        /// 記住用過的位置。已經有名字就沿用，沒有才查附近的地名，查不到就用座標。
++        private func remember(_ c: CLLocationCoordinate2D) async {
++            var place = SavedPlace(name: String(format: "%.5f, %.5f", c.latitude, c.longitude), latitude: c.latitude, longitude: c.longitude)
++            if let known = (savedPlaces + recentPlaces).first(where: { $0.isSame(as: place) }) {
++                place.name = known.name
++            } else if let found = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude)).first?.name {
++                place.name = found
++            }
++            recentPlaces = recentPlaces.remembering(place)
++            do { try Storage.saveRecentPlaces(recentPlaces) } catch { alert = error.localizedDescription }
++        }
++
++        func keep(_ place: SavedPlace) {
++            guard !savedPlaces.contains(where: { $0.isSame(as: place) }) else { return }
++            savedPlaces.append(SavedPlace(name: place.name, latitude: place.latitude, longitude: place.longitude))
++            persistPlaces()
++        }
++
++        func clearRecentPlaces() {
++            recentPlaces = []
++            do { try Storage.saveRecentPlaces([]) } catch { alert = error.localizedDescription }
++        }
++
+         private func persistPlaces() {
+             do { try Storage.savePlaces(savedPlaces) } catch { alert = error.localizedDescription }
+         }
+diff --git a/SideStore/Features/JoyRoute/Panels.swift b/SideStore/Features/JoyRoute/Panels.swift
+index f0e1d442..9a6f2e88 100644
+--- a/SideStore/Features/JoyRoute/Panels.swift
++++ b/SideStore/Features/JoyRoute/Panels.swift
+@@ -21,7 +21,7 @@ extension JoyRoute {
+                 Button { name = ""; naming = true } label: { Image(systemName: "bookmark") }
+                     .accessibilityLabel("儲存這個地點")
+                     .disabled(model.target == nil)
+-                Button("常用地點") { showSaved = true }
++                Button("地點清單") { showSaved = true }
+             }
+             .alert("儲存這個地點", isPresented: $naming) {
+                 TextField("名稱", text: $name)
+@@ -150,24 +150,42 @@ extension JoyRoute {
+         var body: some View {
+             NavigationStack {
+                 List {
+-                    ForEach(model.savedPlaces) { place in
+-                        Button(place.name) {
+-                            model.select(place)
+-                            dismiss()
++                    if !model.savedPlaces.isEmpty {
++                        Section("常用") {
++                            ForEach(model.savedPlaces) { row($0) }
++                                .onDelete { model.deletePlaces(at: $0) }
++                        }
++                    }
++                    if !model.recentPlaces.isEmpty {
++                        Section {
++                            ForEach(model.recentPlaces) { place in
++                                row(place).swipeActions { Button("存成常用") { model.keep(place) }.tint(.blue) }
++                            }
++                            Button("清除最近用過的", role: .destructive) { model.clearRecentPlaces() }
++                        } header: {
++                            Text("最近用過")
++                        } footer: {
++                            Text("往左滑可以存成常用。只記在這支手機裡，最多 10 個。")
+                         }
+                     }
+-                    .onDelete { model.deletePlaces(at: $0) }
+                 }
+                 .overlay {
+-                    if model.savedPlaces.isEmpty {
+-                        ContentUnavailableView("還沒有常用地點", systemImage: "bookmark",
+-                                               description: Text("在地圖上選好位置後，按書籤圖示儲存。"))
++                    if model.savedPlaces.isEmpty && model.recentPlaces.isEmpty {
++                        ContentUnavailableView("還沒有地點", systemImage: "bookmark",
++                                               description: Text("用過的位置會自動出現在這裡，也可以按書籤圖示儲存。"))
+                     }
+                 }
+-                .navigationTitle("常用地點")
++                .navigationTitle("地點清單")
+                 .toolbar { Button("完成") { dismiss() } }
+             }
+         }
++
++        private func row(_ place: SavedPlace) -> some View {
++            Button(place.name) {
++                model.select(place)
++                dismiss()
++            }
++        }
+     }
+ 
+     struct SavedRoutesView: View {
+diff --git a/SideStore/Features/JoyRoute/SimulationWatch.swift b/SideStore/Features/JoyRoute/SimulationWatch.swift
+index d402cf55..f3d103c3 100644
+--- a/SideStore/Features/JoyRoute/SimulationWatch.swift
++++ b/SideStore/Features/JoyRoute/SimulationWatch.swift
+@@ -45,3 +45,22 @@ enum RouteText {
+         return "剩 \(distance)・約 \(time)"
+     }
+ }
++
++struct SavedPlace: Codable, Identifiable {
++    var id = UUID()
++    var name: String
++    var latitude: Double
++    var longitude: Double
++
++    /// Within about twenty metres.
++    func isSame(as other: SavedPlace) -> Bool {
++        abs(self.latitude - other.latitude) < 0.0002 && abs(self.longitude - other.longitude) < 0.0002
++    }
++}
++
++extension [SavedPlace] {
++    /// The newest first, each place once, ten at most.
++    func remembering(_ place: SavedPlace) -> [SavedPlace] {
++        Array(([place] + self.filter { !$0.isSame(as: place) }).prefix(10))
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/Storage.swift b/SideStore/Features/JoyRoute/Storage.swift
+index f56757c1..68caecd2 100644
+--- a/SideStore/Features/JoyRoute/Storage.swift
++++ b/SideStore/Features/JoyRoute/Storage.swift
+@@ -20,15 +20,6 @@ extension JoyRoute {
+         }
+     }
+ 
+-    struct SavedPlace: Codable, Identifiable {
+-        var id = UUID()
+-        var name: String
+-        var latitude: Double
+-        var longitude: Double
+-
+-        var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
+-    }
+-
+     enum Storage {
+         /// 路線放在這個功能自己的資料夾，讀取失敗時原檔會保留。
+         private static let store = FeatureStore(id: "joyroute")
+@@ -80,6 +71,12 @@ extension JoyRoute {
+         static func savePlaces(_ places: [SavedPlace]) throws {
+             try store.save(places, to: "places")
+         }
++        static func loadRecentPlaces() throws -> [SavedPlace] {
++            try store.load([SavedPlace].self, from: "recent-places") ?? []
++        }
++        static func saveRecentPlaces(_ places: [SavedPlace]) throws {
++            try store.save(places, to: "recent-places")
++        }
+ 
+         // Apple 開發者映像的公開鏡像；掛載時 iPhone 會向 Apple 驗證簽章。
+         private static let imageBase =
+@@ -111,3 +108,7 @@ extension JoyRoute {
+         }
+     }
+ }
++
++extension SavedPlace {
++    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
++}
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 1b396415..a3a761f2 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -123,6 +123,10 @@ extension Stocks {
+                 let half_done: Bool?
+                 let avg_done: Bool?
+                 let avg_n: Int?
++                /// What one share of buying is worth, and how many of them each further buy takes.
++                let unit: Double?
++                let avg_w: [Double]?
++                let cost: Double?
+                 let ret_net: Double?
+                 let pnl_net: Double?
+                 var id: String { self.code }
+@@ -287,6 +291,30 @@ extension Stocks {
+         let last_day: String?
+     }
+ 
++    // MARK: If everything fell
++
++    /// Every holding of the KD orders at one of the levels where they buy more.
++    struct Fall: Identifiable {
++        struct Buy: Equatable {
++            let level: Double
++            let amount: Double
++        }
++        struct Row: Identifiable {
++            let code: String
++            let name: String
++            let buys: [Buy]
++            /// Gain or loss at that price, with the further buys and the dividends.
++            let result: Double
++            var id: String { self.code }
++            var amount: Double { self.buys.reduce(0) { $0 + $1.amount } }
++        }
++        let level: Double
++        let rows: [Row]
++        var id: Double { self.level }
++        var amount: Double { self.rows.reduce(0) { $0 + $1.amount } }
++        var result: Double { self.rows.reduce(0) { $0 + $1.result } }
++    }
++
+     // MARK: Auto-invest
+ 
+     struct AutoInvest: Decodable {
+@@ -317,6 +345,8 @@ extension Stocks {
+             let pnl: Double?
+             let ret: Double?
+             var id: String { self.code }
++            /// The host keeps this for the rest of the month before the KD orders may spend anything.
++            var stillToInvest: Double { max(0, self.base_target - self.base_spent) + self.reserve }
+             /// Per share, with the buying fees.
+             var average: Double? { self.shares > 0 ? self.invested / self.shares : nil }
+         }
+@@ -341,6 +371,9 @@ extension Stocks {
+             let balance: Balance
+             let codes: [Fund]
+             let fills: [Fill]
++
++            var stillToInvest: Double { self.codes.reduce(0) { $0 + $1.stillToInvest } }
++            var freeForAveraging: Double? { self.funds.available.map { max(0, $0 - self.stillToInvest) } }
+         }
+ 
+         /// Nil until it is switched on behind the PIN on the host's own page.
+@@ -512,3 +545,37 @@ extension Stocks {
+         let divs: [Dividend]?
+     }
+ }
++
++extension Stocks.Spread.Trading {
++    /// One for each level, in the host's order. The same rules as its own orders: the fall counts from the first buy,
++    /// and dividends count as if the price still had them.
++    var falls: [Stocks.Fall] {
++        let levels = self.cfg.avg_levels ?? []
++        return levels.map { level in
++            Stocks.Fall(level: level, rows: self.pos.filter { $0.qty > 0 }.map { $0.falling(to: level, levels: levels, config: self.cfg) })
++        }
++    }
++}
++
++private extension Stocks.Spread.Trading.Position {
++    func falling(to level: Double, levels: [Double], config: Stocks.Spread.Trading.Config) -> Stocks.Fall.Row {
++        let dividend = (self.div_cash ?? 0) / self.qty
++        func price(at level: Double) -> Double {
++            let price = (self.entry0 ?? self.entry) * (1 - level / 100) - dividend
++            return self.now.map { $0 > 0 ? min($0, price) : price } ?? price
++        }
++        let unit = self.unit ?? Double(config.setting(self.code).amount)
++        let used = self.avg_n ?? (self.avg_done == true ? 1 : 0)
++        var buys = [Stocks.Fall.Buy]()
++        var shares = self.qty
++        for (index, step) in levels.enumerated() where index >= used && step <= level {
++            let weight = self.avg_w.flatMap { index < $0.count ? $0[index] : nil } ?? 1
++            let paid = price(at: step)
++            guard unit * weight > 0, paid > 0 else { continue }
++            buys.append(.init(level: step, amount: unit * weight))
++            shares += unit * weight / paid
++        }
++        let spent = (self.cost ?? self.entry * self.qty) + buys.reduce(0) { $0 + $1.amount }
++        return .init(code: self.code, name: self.name, buys: buys, result: shares * price(at: level) + (self.div_cash ?? 0) - spent)
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksFallScreen.swift b/SideStore/Features/Stocks/StocksFallScreen.swift
+new file mode 100644
+index 00000000..585295a8
+--- /dev/null
++++ b/SideStore/Features/Stocks/StocksFallScreen.swift
+@@ -0,0 +1,110 @@
++//
++//  StocksFallScreen.swift
++//
++//  How much money the KD orders would ask for if every holding fell to the levels where they buy more.
++//  Worked out on the phone from what the host already sends; nothing here changes an order.
++//
++
++import SwiftUI
++
++@available(iOS 17.0, *)
++extension Stocks {
++    struct FallView: View {
++        @ObservedObject var spread: Remote<Spread>
++        @ObservedObject var auto: Remote<AutoInvest>
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    StatusRows(remote: self.spread)
++                    if let trading = self.spread.answer?.kdt {
++                        let falls = trading.falls
++                        if let last = falls.last, !last.rows.isEmpty {
++                            self.moneySection
++                            ForEach(falls) { self.section($0) }
++                            self.rowsSection(last)
++                        } else {
++                            Section { Text("KD 自動買賣目前沒有持股。").foregroundStyle(.secondary) }
++                        }
++                    }
++                }
++                .navigationTitle("加碼資金試算")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++                .refreshable { await self.load() }
++                .task { await self.load() }
++            }
++        }
++
++        private func load() async {
++            await self.spread.load()
++            await self.auto.load()
++        }
++
++        private var summary: AutoInvest.Summary? { self.auto.answer?.summary }
++
++        private var moneySection: some View {
++            Section {
++                if let summary = self.summary, let available = summary.funds.available, let free = summary.freeForAveraging {
++                    LabeledContent("帳上可用", value: Format.tenThousands(available))
++                    LabeledContent("先留給本月定投", value: Format.tenThousands(summary.stillToInvest))
++                    LabeledContent("可以拿來加碼", value: Format.tenThousands(free))
++                } else {
++                    Text("還沒有帳上資金，下面只算需要多少。").foregroundStyle(.secondary)
++                }
++            } header: {
++                Text("帳上資金")
++            } footer: {
++                if self.summary != nil {
++                    if let at = self.summary?.funds.at { Text("\(at) 查的餘額，已扣掉待交割款。主機可能還會多留一些給定投的加碼。") }
++                } else if self.auto.answer != nil {
++                    Text("到網站的「定投」頁打開「App 摘要」，就會拿帳上的錢來比。")
++                }
++            }
++        }
++
++        private func section(_ fall: Fall) -> some View {
++            Section {
++                LabeledContent("還要再投入", value: Format.tenThousands(fall.amount))
++                LabeledContent("到時帳面損益") {
++                    Text(Format.signed(fall.result)).foregroundStyle(Format.color(fall.result))
++                }
++                if let free = self.summary?.freeForAveraging {
++                    if fall.amount <= free {
++                        Label("帳上的錢夠", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
++                    } else {
++                        Label("還差 \(Format.tenThousands(fall.amount - free))", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
++                    }
++                }
++            } header: {
++                Text("全部跌到 −\(Stocks.plain(fall.level))%")
++            }
++        }
++
++        private func rowsSection(_ last: Fall) -> some View {
++            Section {
++                ForEach(last.rows.sorted { $0.amount > $1.amount }) { row in
++                    VStack(alignment: .leading, spacing: 3) {
++                        HStack {
++                            Text(row.name).font(.headline)
++                            Text(row.code).font(.footnote).foregroundStyle(.secondary)
++                            Spacer()
++                            Text(Format.tenThousands(row.amount)).font(.callout.bold().monospacedDigit())
++                        }
++                        Text(row.buys.isEmpty ? "加碼次數已用完" : row.buys.map { "−\(Stocks.plain($0.level))%：\(Format.tenThousands($0.amount))" }.joined(separator: "、"))
++                            .font(.footnote).foregroundStyle(.secondary)
++                    }
++                }
++            } header: {
++                Text("各檔還會加碼多少")
++            } footer: {
++                Text("""
++                    跌幅從每檔第一次的買進價算，跟自動下單的規則相同；已經跌得更深的，用現價算。
++                    假設所有持股同時跌到，實際很少發生，所以偏悲觀。
++                    只算現在的持股，不含之後新買的，也沒扣手續費和稅。
++                    """)
++            }
++        }
++    }
++}
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index 0d5676cd..ada6b08c 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -9,7 +9,7 @@ import SwiftUI
+ extension Stocks {
+     struct KDPage: View {
+         private enum Sheet: String, Identifiable {
+-            case check, spreads, watchlist, trading
++            case check, fall, spreads, watchlist, trading
+             var id: Self { self }
+         }
+ 
+@@ -46,6 +46,7 @@ extension Stocks {
+             .sheet(item: self.$sheet) { sheet in
+                 switch sheet {
+                 case .check:     CheckView(score: Host.shared.score)
++                case .fall:      FallView(spread: self.spread, auto: Host.shared.auto)
+                 case .spreads:   SpreadsView(spread: self.spread)
+                 case .watchlist: WatchlistView(watchlist: Host.shared.watchlist)
+                 case .trading:   TradeSettingsView(spread: self.spread)
+@@ -209,6 +210,7 @@ extension Stocks {
+                 LabeledContent("已投入（\(fund.n_pos) 檔）", value: Format.tenThousands(fund.invested))
+                 LabeledContent("持股攤滿還要", value: Format.tenThousands(fund.avg_left))
+                 LabeledContent("未持有的各買一份", value: Format.tenThousands(fund.unheld_first))
++                Button("加碼資金試算（跌下去要準備多少）") { self.sheet = .fall }
+                 if self.reserve > 0 {
+                     let free = self.reserve - fund.invested
+                     LabeledContent("準備金還剩") {

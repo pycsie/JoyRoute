@@ -305,6 +305,38 @@ func testReleases() {
 }
 testReleases()
 
+// MARK: If everything fell
+
+func testFalls() throws {
+    typealias S = Stocks
+    let trading = try JSONDecoder().decode(S.Spread.Trading.self, from: Data("""
+    {"cfg":{"avg_levels":[7,10,15]},"orders":[],"halt":null,"pos":[
+      {"code":"9998","name":"甲","qty":1000,"entry":100.1,"entry0":102.0,"now":98.0,"div_cash":1000.0,"avg_n":1,"unit":100000,"avg_w":[1.5,2,3],"cost":100100.0},
+      {"code":"9999","name":"乙","qty":10,"entry":50},
+      {"code":"9997","name":"丙","qty":100,"entry":100.0,"now":80.0,"unit":10000,"cost":10000.0},
+      {"code":"9996","name":"賣光","qty":0,"entry":100.0,"unit":10000}]}
+    """.utf8))
+    let falls = trading.falls
+    func row(_ level: Int, _ code: String) -> S.Fall.Row { falls[level].rows.first { $0.code == code }! }
+    func near(_ value: Double, _ expected: Double) -> Bool { abs(value - expected) < 0.5 }
+    check("fall: one for each level, sold stocks left out", falls.map(\.level) == [7, 10, 15] && falls[0].rows.map(\.code) == ["9998", "9999", "9997"])
+    check("fall: a level already used buys nothing", row(0, "9998").buys.isEmpty && near(row(0, "9998").result, -5240))
+    check("fall: weights from the position", row(1, "9998").buys == [S.Fall.Buy(level: 10, amount: 200_000)] && near(row(1, "9998").result, -8300))
+    check("fall: deeper levels add up", row(2, "9998").amount == 500_000 && near(row(2, "9998").result, -24_633.48))
+    check("fall: nothing known about the amount", row(0, "9999").amount == 0 && near(row(0, "9999").result, -35))
+    check("fall: already lower counts today's price", row(0, "9997").amount == 10_000 && near(row(0, "9997").result, -2000))
+    check("fall: the total", falls[2].amount == 530_000 && near(falls[1].result, row(1, "9998").result + row(1, "9999").result + row(1, "9997").result))
+
+    let auto = try JSONDecoder().decode(S.AutoInvest.self, from: Data("""
+    {"month":"2026-12","trading_day":3,"enabled":true,"live":true,"halted":null,"month_spent":4000,"month_max":60000,
+     "funds":{"at":"12-29 09:00:00","available":500000,"balance":510000,"settlements":[]},"rebal":{},
+     "codes":[{"code":"1","name":"甲","base_target":10000,"base_spent":4000,"reserve":1000,"shares":1,"invested":10},
+              {"code":"2","name":"乙","base_target":5000,"base_spent":5200,"reserve":0,"shares":1,"invested":10}],"fills":[]}
+    """.utf8)).summary
+    check("fall: fixed investing comes first", auto?.stillToInvest == 7000 && auto?.freeForAveraging == 493_000)
+}
+try testFalls()
+
 // MARK: Location simulation
 
 func testSimulation() {
@@ -320,6 +352,11 @@ func testSimulation() {
     check("route: what is left", RouteText.remaining(length: 3103, progress: 0.42, speedKmh: 5) == "剩 1.8 公里・約 22 分")
     check("route: under a kilometre", RouteText.remaining(length: 1000, progress: 0.75, speedKmh: 5) == "剩 250 公尺・約 3 分")
     check("route: over an hour", RouteText.remaining(length: 10_000, progress: 0, speedKmh: 5) == "剩 10.0 公里・約 2 小時 0 分")
+    let places = (0..<12).map { SavedPlace(name: "\($0)", latitude: 25 + Double($0) / 100, longitude: 121.5) }
+    let recent = places.reduce([SavedPlace]()) { $0.remembering($1) }
+    check("places: the ten newest, newest first", recent.map(\.name) == (2..<12).reversed().map(String.init))
+    let again = recent.remembering(SavedPlace(name: "5 again", latitude: 25.0501, longitude: 121.5001))
+    check("places: used again moves up instead of twice", again.count == 10 && again[0].name == "5 again" && !again.contains { $0.name == "5" })
     check("route: nothing to tell", RouteText.remaining(length: 0, progress: 0, speedKmh: 5) == nil && RouteText.remaining(length: 9, progress: 0, speedKmh: 0) == nil)
 }
 testSimulation()
