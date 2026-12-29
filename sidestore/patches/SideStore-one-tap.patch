@@ -1,0 +1,531 @@
+diff --git a/AltStore/My Apps/MyAppsViewController.swift b/AltStore/My Apps/MyAppsViewController.swift
+index 542209ed..bc3b2dd3 100644
+--- a/AltStore/My Apps/MyAppsViewController.swift	
++++ b/AltStore/My Apps/MyAppsViewController.swift	
+@@ -66,6 +66,7 @@ class MyAppsViewController: UICollectionViewController
+     private var _imagePickerInstalledApp: InstalledApp?
+     private var _viewDidAppear = false
+     private var pendingImportURL: URL?
++    private var confirmedImportURL: URL?
+     
+     private var minimuxerStatusCheckTask: Task<Void, Never>?
+     
+@@ -1992,6 +1993,7 @@ private extension MyAppsViewController
+         self.loadViewIfNeeded()
+         
+         guard let url = notification.userInfo?[AppDelegate.importAppDeepLinkURLKey] as? URL else { return }
++        self.confirmedImportURL = notification.userInfo?[AppUpdater.confirmedKey] as? Bool == true ? url : nil
+         
+         // If view is not yet attached to the active window hierarchy, queue it for viewDidAppear
+         guard self.view.window != nil && self._viewDidAppear else {
+@@ -2004,6 +2006,11 @@ private extension MyAppsViewController
+ 
+     private func presentImportDialog(for url: URL)
+     {
++        if url == self.confirmedImportURL {
++            self.confirmedImportURL = nil
++            self.sideloadApp(at: url) { _ in }
++            return
++        }
+         InstallAppDialog.present(
+             ipaURL: url,
+             from: self,
+diff --git a/AltStore/SceneDelegate.swift b/AltStore/SceneDelegate.swift
+index 463765ac..91068da0 100644
+--- a/AltStore/SceneDelegate.swift
++++ b/AltStore/SceneDelegate.swift
+@@ -48,6 +48,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate
+     {
+         debugLog("[SceneDelegate] sceneDidBecomeActive() invoked")
+         AutoRefreshManager.shared.appDidBecomeActive()
++        Task { await CellularRefreshManager.shared.turnOnForgottenData() }
+         Stocks.Host.shared.startPolling()
+         defer {
+             // dump sidebackup logs if any
+diff --git a/SideStore/AppUpdate/AppUpdater.swift b/SideStore/AppUpdate/AppUpdater.swift
+index 2ec9ef59..4a16d287 100644
+--- a/SideStore/AppUpdate/AppUpdater.swift
++++ b/SideStore/AppUpdate/AppUpdater.swift
+@@ -1,8 +1,8 @@
+ //
+ //  AppUpdater.swift
+ //
+-//  Finds a new version of this app, downloads it when asked, checks it, and hands it to My Apps,
+-//  which asks once more before installing. Nothing is downloaded or installed by itself.
++//  Finds a new version of this app. One tap downloads it, checks it, and has My Apps install it.
++//  Nothing is downloaded or installed by itself.
+ //
+ 
+ import CryptoKit
+@@ -36,13 +36,15 @@ final class AppUpdater: ObservableObject {
+     @Published private(set) var phase = Phase.idle
+ 
+     static let currentBuild = Bundle.main.object(forInfoDictionaryKey: "AllInOneBuild") as? Int ?? 0
++    /// Tells My Apps that the user already chose to install the file.
++    static let confirmedKey = "AppUpdate.confirmed"
+     private static let lastCheckKey = "AppUpdate.lastCheck"
+ 
+-    /// Quiet: a failed daily check shows nothing.
+-    func checkDaily() async {
++    /// At most once an hour. A failed check shows nothing.
++    func checkQuietly() async {
+         if let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date,
+-           abs(last.timeIntervalSinceNow) < 24 * 60 * 60 { return }
+-        guard self.phase == .idle else { return }
++           abs(last.timeIntervalSinceNow) < 60 * 60 { return }
++        guard self.phase == .idle || self.phase == .upToDate else { return }
+         await self.check()
+         if case .available = self.phase { return }
+         self.phase = .idle
+@@ -75,16 +77,20 @@ final class AppUpdater: ObservableObject {
+             return
+         }
+         self.phase = .downloading(release)
++        guard await AutoRefreshManager.shared.canReachDevice() else {
++            self.phase = .failed(AutoRefreshManager.unreachable)
++            return
++        }
+         do {
+             let (temporary, response) = try await URLSession.shared.download(from: release.url)
+             defer { try? FileManager.default.removeItem(at: temporary) }
+             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+             guard code == 200 else { throw UpdateError.server(code) }
+             let file = try await Self.verify(temporary, release: release)
+-            // Offered again if the installation is cancelled.
++            // Offered again if the installation fails.
+             self.phase = .available(release)
+             NotificationCenter.default.post(name: AppDelegate.importAppDeepLinkNotification, object: nil,
+-                                            userInfo: [AppDelegate.importAppDeepLinkURLKey: file])
++                                            userInfo: [AppDelegate.importAppDeepLinkURLKey: file, Self.confirmedKey: true])
+         } catch {
+             self.phase = .failed(error.localizedDescription)
+         }
+@@ -127,7 +133,7 @@ struct AppUpdateSection: View {
+                     Text("有新版本 \(release.build)").font(.headline)
+                     if !release.notes.isEmpty { Text(release.notes).font(.subheadline).foregroundColor(.secondary) }
+                 }
+-                SwiftUI.Button("下載並安裝（\(ByteCountFormatter.string(fromByteCount: Int64(release.size), countStyle: .file))）") {
++                SwiftUI.Button("更新到版本 \(release.build)（\(ByteCountFormatter.string(fromByteCount: Int64(release.size), countStyle: .file))）") {
+                     Task { await self.updater.download(release) }
+                 }
+             case .downloading:
+@@ -139,7 +145,7 @@ struct AppUpdateSection: View {
+         } header: {
+             Text("版本更新")
+         } footer: {
+-            Text("安裝前請先連上 WireGuard。更新時 App 會自己關閉，資料會保留。萬一新版打不開，需要用電腦裝回舊版。")
++            Text("按下後會直接下載並安裝，Clash Mi 要保持連線。App 會自己關閉，再點開就是新版，資料會保留。萬一新版打不開，需要用電腦裝回舊版。")
+         }
+     }
+ 
+diff --git a/SideStore/AutoRefresh/AutoRefreshManager.swift b/SideStore/AutoRefresh/AutoRefreshManager.swift
+index d9ce1c46..7338dfa0 100644
+--- a/SideStore/AutoRefresh/AutoRefreshManager.swift
++++ b/SideStore/AutoRefresh/AutoRefreshManager.swift
+@@ -77,9 +77,15 @@ final class AutoRefreshManager {
+             return
+         }
+ 
++        // On mobile data a refresh jumps to Shortcuts and cuts the connection, so that is left to the button.
++        guard !CellularRefreshManager.shared.isCellularMode else {
++            debugLog("[AutoRefresh] On mobile data; not refreshing.")
++            return
++        }
++
+         guard await self.waitForDevice() else {
+             debugLog("[AutoRefresh] The device can't be reached; not refreshing.")
+-            self.show("這次沒有自動續簽", detail: "請連上 Wi-Fi、確認 WireGuard 已連線，再重新開啟 App。" + Self.expiry(dates))
++            self.show("這次沒有自動續簽", detail: "請連上 Wi-Fi、確認 Clash Mi 已連線，再重新開啟 App。" + Self.expiry(dates))
+             return
+         }
+ 
+@@ -99,6 +105,45 @@ final class AutoRefreshManager {
+         }
+     }
+ 
++    // MARK: - By hand
++
++    struct ManualResult {
++        let isSuccess: Bool
++        let message: String
++    }
++
++    static let unreachable = "連不到手機本身。請打開 Clash Mi 的連線，再試一次。"
++
++    /// On mobile data the device only answers once the data is off, which the operation itself takes care of.
++    func canReachDevice() async -> Bool {
++        if CellularRefreshManager.shared.isCellularMode { return true }
++        return await self.waitForDevice()
++    }
++
++    func refreshNow() async -> ManualResult {
++        guard !self.isRunning, !AppManager.shared.isActivelyManagingAnyApp else {
++            return ManualResult(isSuccess: false, message: "正在續簽或安裝，請等它完成。")
++        }
++        guard !JoyRoute.isSimulating else {
++            return ManualResult(isSuccess: false, message: "模擬定位還在進行。請先停止，再續簽。")
++        }
++        self.isRunning = true
++        defer { self.isRunning = false }
++        guard await self.waitForLaunch(), await self.canReachDevice() else {
++            return ManualResult(isSuccess: false, message: Self.unreachable)
++        }
++
++        switch await Self.refreshAllApps() {
++        case .success:
++            self.state = AutoRefreshPolicy.state(self.state, afterSuccessAt: Date())
++            return ManualResult(isSuccess: true, message: "續簽成功")
++        case .failure(let failure, let message):
++            self.state = AutoRefreshPolicy.state(self.state, after: failure, at: Date(), signIn: Self.signInFingerprint())
++            let advice = failure == .signIn ? "請到 Settings 重新登入 Apple ID。" : "請確認 Clash Mi 已連線再試；仍失敗就連上 Wi-Fi。"
++            return ManualResult(isSuccess: false, message: "續簽失敗。" + advice + "\n" + message)
++        }
++    }
++
+     /// When the first of the sideloaded apps stops opening.
+     func earliestExpiration() async -> Date? {
+         guard await self.waitForLaunch() else { return nil }
+diff --git a/SideStore/Core/Operations/OperationContexts.swift b/SideStore/Core/Operations/OperationContexts.swift
+index 50e29ea3..5234f0e7 100644
+--- a/SideStore/Core/Operations/OperationContexts.swift
++++ b/SideStore/Core/Operations/OperationContexts.swift
+@@ -216,7 +216,7 @@ class PipelineOperationContext: OperationContext
+ 
+ struct PendingProfileBatch {
+     let bundleID: String
+-    let profiles: [Data]
++    let profiles: [String: ALTProvisioningProfile]
+     let app: InstalledApp?
+     let certStatus: CertificateStatus?
+ }
+diff --git a/SideStore/Core/Operations/PipelineOperations/RefreshAppOperation.swift b/SideStore/Core/Operations/PipelineOperations/RefreshAppOperation.swift
+index bf23bf8b..6c5f8af9 100644
+--- a/SideStore/Core/Operations/PipelineOperations/RefreshAppOperation.swift
++++ b/SideStore/Core/Operations/PipelineOperations/RefreshAppOperation.swift
+@@ -34,7 +34,7 @@ final class RefreshAppOperation: BasePipelineOperation<InstallAppOperationContex
+             debugLog("[RefreshAppOperation] Queueing \(self.context.bundleIdentifier) into batch profile injection (isCellularRefreshGroup = true)")
+             self.context.sharedContext.addPendingProfileBatch(PendingProfileBatch(
+                 bundleID: self.context.bundleIdentifier,
+-                profiles: profiles.values.map { $0.data },
++                profiles: profiles,
+                 app: self.context.installedApp,
+                 certStatus: self.context.targetCertStatus
+             ))
+diff --git a/SideStore/Core/Operations/StandaloneOperations/InjectBatchProfilesOperation.swift b/SideStore/Core/Operations/StandaloneOperations/InjectBatchProfilesOperation.swift
+index 0d6bb0c3..b76e2648 100644
+--- a/SideStore/Core/Operations/StandaloneOperations/InjectBatchProfilesOperation.swift
++++ b/SideStore/Core/Operations/StandaloneOperations/InjectBatchProfilesOperation.swift
+@@ -41,29 +41,54 @@ final class InjectBatchProfilesOperation: BaseStandaloneOperation<StandaloneOper
+         debugLog("[InjectBatchProfilesOperation] Running batch injection for \(self.batches.count) app(s)")
+ 
+         await CellularRefreshManager.shared.turnOffDataIfNeeded()
+-        for batch in self.batches {
+-            debugLog("[InjectBatchProfilesOperation] Installing \(batch.profiles.count) profile(s) for \(batch.bundleID)...")
+-            for profileData in batch.profiles {
+-                try await installProvisioningProfiles(profileData)
+-            }
+-
+-            if let installedApp = batch.app, let dbContext = installedApp.managedObjectContext {
+-                debugLog("[InjectBatchProfilesOperation] Updating database record for \(batch.bundleID)...")
+-                try await dbContext.perform {
+-                    if let certStatus = batch.certStatus {
+-                        installedApp.certificateStatus = certStatus
+-                    }
+-                    if dbContext.hasChanges {
+-                        try dbContext.save()
+-                    }
++        do {
++            for batch in self.batches {
++                debugLog("[InjectBatchProfilesOperation] Installing \(batch.profiles.count) profile(s) for \(batch.bundleID)...")
++                for profile in batch.profiles.values {
++                    try await installProvisioningProfiles(profile.data)
+                 }
++                try await self.record(batch)
++                self.onAppCompleted?(batch.bundleID)
++                debugLog("[InjectBatchProfilesOperation] Successfully processed \(batch.bundleID)")
+             }
+-
+-            self.onAppCompleted?(batch.bundleID)
+-            debugLog("[InjectBatchProfilesOperation] Successfully processed \(batch.bundleID)")
++        } catch {
++            await CellularRefreshManager.shared.turnOnDataIfNeeded()
++            throw error
+         }
+         await CellularRefreshManager.shared.turnOnDataIfNeeded()
+         debugLog("[InjectBatchProfilesOperation] Batch profile injection completed for all \(self.batches.count) app(s)")
+         self.setProgress(100)
+     }
++
++    /// Saves the new expiration date, as RefreshAppOperation does for a single app.
++    private func record(_ batch: PendingProfileBatch) async throws {
++        guard let objectID = batch.app?.objectID else { return }
++        debugLog("[InjectBatchProfilesOperation] Updating database record for \(batch.bundleID)...")
++        let dbContext = self.context.dbBackgroundContext
++        let profiles = batch.profiles
++        let certStatus = batch.certStatus
++        let installedApp = try await dbContext.perform { () -> InstalledApp? in
++            guard let installedApp = dbContext.object(with: objectID) as? InstalledApp else { return nil }
++            if let profile = profiles.values.first {
++                installedApp.update(provisioningProfile: profile)
++            }
++            for installedExtension in installedApp.appExtensions {
++                guard let profile = profiles[installedExtension.bundleIdentifier] else { continue }
++                installedExtension.update(provisioningProfile: profile)
++            }
++            if let certStatus {
++                installedApp.certificateStatus = certStatus
++            }
++            if dbContext.hasChanges {
++                try dbContext.save()
++            }
++            return installedApp
++        }
++
++        // The reminder set before this step still has the old date.
++        if batch.bundleID == StoreApp.altstoreAppID, let installedApp {
++            let context = StandaloneOperationContext(steps: .scheduleExpirationWarningNotification, dbBackgroundContext: dbContext)
++            try await ScheduleExpirationWarningNotificationOperation(installedApp: installedApp, context: context).execute()
++        }
++    }
+ }
+diff --git a/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift b/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift
+index 12622761..3778a187 100644
+--- a/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift
++++ b/SideStore/Core/Operations/StandaloneOperations/ScheduleExpirationWarningNotificationOperation.swift
+@@ -36,9 +36,9 @@ final class ScheduleExpirationWarningNotificationOperation: BaseStandaloneOperat
+         }
+ 
+         let milestones: [(id: String, timeBeforeExp: TimeInterval, title: String, body: String)] = [
+-            ("48h", 48 * 60 * 60, "隨身匣兩天後到期", "連上 WireGuard 再打開 App，就會自動續簽。"),
+-            ("24h", 24 * 60 * 60, "隨身匣明天到期", "今天請連上 WireGuard 並打開 App 續簽。過期後要接電腦才能修復。"),
+-            ("6h",   6 * 60 * 60, "隨身匣 6 小時後到期", "請現在連上 WireGuard，打開 App 續簽。"),
++            ("48h", 48 * 60 * 60, "隨身匣兩天後到期", "打開 App，在「功能」頁按「立即續簽」。"),
++            ("24h", 24 * 60 * 60, "隨身匣明天到期", "今天請打開 App，在「功能」頁按「立即續簽」。過期後要接電腦才能修復。"),
++            ("6h",   6 * 60 * 60, "隨身匣 6 小時後到期", "請現在打開 App，在「功能」頁按「立即續簽」。"),
+             ("0h",   0,           "隨身匣已到期", "請接上電腦，用 iloader 重新安裝。")
+         ]
+ 
+diff --git a/SideStore/Core/Shortcuts/CellularRefreshManager.swift b/SideStore/Core/Shortcuts/CellularRefreshManager.swift
+index bbea37e2..d0949860 100644
+--- a/SideStore/Core/Shortcuts/CellularRefreshManager.swift
++++ b/SideStore/Core/Shortcuts/CellularRefreshManager.swift
+@@ -20,6 +20,14 @@ public final class CellularRefreshManager: @unchecked Sendable {
+         set { lock.withLock { cachedDidTurnOffData = newValue } }
+     }
+ 
++    /// Kept on disk, because the app can end while mobile data is off.
++    private static let owesDataKey = "CellularRefresh.owesData"
++    private var cachedTurnOnFailed = false
++    private var turnOnFailed: Bool {
++        get { lock.withLock { cachedTurnOnFailed } }
++        set { lock.withLock { cachedTurnOnFailed = newValue } }
++    }
++
+     private init() {}
+ 
+     public var isSupported: Bool {
+@@ -103,10 +111,20 @@ public final class CellularRefreshManager: @unchecked Sendable {
+         return success
+     }
+ 
++    /// - Parameter comingBack: Shortcuts opens this app again when it is done.
+     @discardableResult
+-    private func turnOnData() async -> Bool {
++    private func turnOnData(comingBack: Bool) async -> Bool {
+         let name = turnOnDataShortcutName
+-        let url = shortcutURL(for: name, fallback: AppConstants.Shortcuts.defaultTurnOnDataShortcutName)
++        var url = shortcutURL(for: name, fallback: AppConstants.Shortcuts.defaultTurnOnDataShortcutName)
++        if comingBack {
++            var components = URLComponents()
++            components.scheme = "shortcuts"
++            components.host = "x-callback-url"
++            components.path = "/run-shortcut"
++            components.queryItems = [URLQueryItem(name: "name", value: name)]
++                + ["x-success", "x-cancel", "x-error"].map { URLQueryItem(name: $0, value: "sidestore://mobile-data") }
++            url = components.url ?? url
++        }
+         debugLog("[CellularRefreshManager] Executing turnOnData shortcut '\(name)' (URL: \(url.absoluteString))...")
+         let success = await openShortcut(url: url)
+         debugLog("[CellularRefreshManager] turnOnData shortcut finished execution.")
+@@ -186,6 +204,8 @@ public final class CellularRefreshManager: @unchecked Sendable {
+         let success = await turnOffData()
+         if success {
+             didTurnOffData = true
++            turnOnFailed = false
++            UserDefaults.standard.set(true, forKey: Self.owesDataKey)
+             let effectiveBaseDelay = turnOffDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOffDataBaseDelay
+             await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
+             _ = await waitForMinimuxerReady(timeout: 2.0)
+@@ -193,16 +213,29 @@ public final class CellularRefreshManager: @unchecked Sendable {
+         return success
+     }
+ 
++    /// - Parameter comingBack: false while this app is being replaced: iOS finishes that only once the app has left the screen.
+     @discardableResult
+-    public func turnOnDataIfNeeded(addOnDelay: TimeInterval = 0) async -> Bool {
++    public func turnOnDataIfNeeded(addOnDelay: TimeInterval = 0, comingBack: Bool = true) async -> Bool {
+         guard didTurnOffData else { return false }
+ 
+-        let success = await turnOnData()
++        let success = await turnOnData(comingBack: comingBack)
++        turnOnFailed = !success
+         if success {
+             didTurnOffData = false
++            UserDefaults.standard.removeObject(forKey: Self.owesDataKey)
+         }
+         let effectiveBaseDelay = turnOnDataBaseDelayOverride ?? AppConstants.Shortcuts.defaultTurnOnDataBaseDelay
+         await sleep(baseDelay: effectiveBaseDelay, addOnDelay: addOnDelay)
+         return success
+     }
++
++    /// iOS doesn't let an app in the background open Shortcuts, so mobile data can stay off when an operation ends there.
++    /// Call this when the app becomes active. An operation that is still running turns it on by itself.
++    public func turnOnForgottenData() async {
++        guard UserDefaults.standard.bool(forKey: Self.owesDataKey), !didTurnOffData || turnOnFailed else { return }
++        debugLog("[CellularRefreshManager] Mobile data was left off; turning it on.")
++        didTurnOffData = true
++        turnOnFailed = false
++        await turnOnDataIfNeeded()
++    }
+ }
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+index a1a2fa2a..af47c3b1 100644
+--- a/SideStore/Features/FeaturesViewController.swift
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -37,6 +37,8 @@ struct FeatureListView: View {
+     @ObservedObject var model: FeatureListModel
+     @StateObject private var updater = AppUpdater()
+     @State private var expiration: Date?
++    @State private var isRefreshing = false
++    @State private var refreshResult: AutoRefreshManager.ManualResult?
+     let open: (PersonalFeature) -> Void
+     let pages: [String]
+     let openPage: (Int) -> Void
+@@ -47,8 +49,25 @@ struct FeatureListView: View {
+                 ForEach(PersonalFeature.allCases) { feature in
+                     self.row(feature)
+                 }
+-            } footer: {
++            }
++            Section {
+                 if let expiration = self.expiration { self.expiry(expiration) }
++                if self.isRefreshing {
++                    HStack(spacing: 10) {
++                        ProgressView()
++                        Text("續簽中，請不要切到別的 App…").foregroundColor(.secondary)
++                    }
++                } else {
++                    SwiftUI.Button("立即續簽") { Task { await self.refresh() } }
++                }
++                if let result = self.refreshResult {
++                    Label(result.message, systemImage: result.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
++                        .foregroundColor(result.isSuccess ? .green : .orange)
++                }
++            } header: {
++                Text("簽章")
++            } footer: {
++                Text("連著 Wi-Fi 打開 App 時，每天會自動續簽一次。在外面按「立即續簽」會短暫關閉行動數據，畫面跳到捷徑再回來是正常的。")
+             }
+             Section {
+                 ForEach(PersonalFeature.allCases) { feature in
+@@ -72,13 +91,22 @@ struct FeatureListView: View {
+             }
+         }
+         .listStyle(.insetGrouped)
+-        .task { await self.updater.checkDaily() }
++        .task { await self.updater.checkQuietly() }
+         .task { await self.loadExpiration() }
+         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+             Task { await self.loadExpiration() }
++            Task { await self.updater.checkQuietly() }
+         }
+     }
+ 
++    private func refresh() async {
++        self.isRefreshing = true
++        self.refreshResult = nil
++        self.refreshResult = await AutoRefreshManager.shared.refreshNow()
++        self.isRefreshing = false
++        await self.loadExpiration()
++    }
++
+     private func loadExpiration() async {
+         self.expiration = await AutoRefreshManager.shared.earliestExpiration()
+     }
+diff --git a/SideStore/Features/JoyRoute/AppModel.swift b/SideStore/Features/JoyRoute/AppModel.swift
+index f31ff62c..ca51f2c7 100644
+--- a/SideStore/Features/JoyRoute/AppModel.swift
++++ b/SideStore/Features/JoyRoute/AppModel.swift
+@@ -66,7 +66,7 @@ extension JoyRoute {
+             status = Core.status()
+             if status.state == 3 && previous != 3 {
+                 keepAlive.stop()
+-                alert = "連線已中斷，定位可能已恢復成真實位置。請確認 WireGuard 後重新開始。"
++                alert = "連線已中斷，定位可能已恢復成真實位置。請確認 Clash Mi 已連線，再重新開始。"
+             }
+         }
+ 
+@@ -86,8 +86,21 @@ extension JoyRoute {
+                 status = Core.status()
+             }
+             await prepareTunnel()
++            // 行動數據開著時 iOS 不接受新的連線；連上之後再打開就不受影響。
++            let cellular = CellularRefreshManager.shared
++            let isDataOff = await cellular.turnOffDataIfNeeded()
++            let isStarted = await connect(pairing: pairing, at: c, isDataOff: isDataOff)
++            await cellular.turnOnDataIfNeeded()
++            return isStarted
++        }
++
++        private func connect(pairing: Data, at c: CLLocationCoordinate2D, isDataOff: Bool) async -> Bool {
+             do {
+                 if try await !Core.start(pairing: pairing, at: c) {
++                    guard !isDataOff else {
++                        alert = "手機重新開機後，第一次請連上 Wi-Fi 再開始，之後在外面就能直接用。"
++                        return false
++                    }
+                     busy = "準備開發者映像（首次需下載）…"
+                     let files = try await Storage.imageFiles()
+                     busy = "掛載開發者映像…"
+diff --git a/SideStore/Features/JoyRoute/Core.swift b/SideStore/Features/JoyRoute/Core.swift
+index 51a51034..cff4d8a1 100644
+--- a/SideStore/Features/JoyRoute/Core.swift
++++ b/SideStore/Features/JoyRoute/Core.swift
+@@ -12,9 +12,9 @@ extension JoyRoute {
+             let text: String
+             switch code {
+             case -2: text = "無法辨識這個配對檔，請重新產生後再匯入。"
+-            case -3: text = "連不到本機服務。WireGuard 要開「SideStore」那條隧道（127.0.0.1:51820），開成舊的 JoyRoute 那條就會連不到。也請確認已連上 Wi-Fi。"
++            case -3: text = "連不到手機本身。請打開 Clash Mi 的連線再試；在外面仍然失敗時，請先連上 Wi-Fi 再開始，之後就可以離開 Wi-Fi。"
+             case -4: text = "iPhone 拒絕這個配對檔。它可能已失效，請用電腦重新產生一份。"
+-            case -5: text = "開發者通道建立失敗。請把 WireGuard 的 SideStore 隧道關掉再打開，然後重試。"
++            case -5: text = "開發者通道建立失敗。請把 Clash Mi 的連線關掉再打開，然後重試。"
+             case -6: text = "開發者映像無法使用。請確認網路正常、開發者模式已開啟。"
+             case -7: text = "定位模擬服務沒有回應。請重試；仍失敗時重新開機。"
+             default: text = "操作失敗。"
+diff --git a/SideStore/Features/JoyRoute/SettingsView.swift b/SideStore/Features/JoyRoute/SettingsView.swift
+index 884c8b8c..95b57f45 100644
+--- a/SideStore/Features/JoyRoute/SettingsView.swift
++++ b/SideStore/Features/JoyRoute/SettingsView.swift
+@@ -25,7 +25,7 @@ extension JoyRoute {
+                     Section {
+                         LabeledContent("隧道", value: tunnel)
+                     } footer: {
+-                        Text("和續簽共用 WireGuard 的「SideStore」隧道，不必再切換。另外需要連上 Wi-Fi，並開啟「設定 → 隱私權與安全性 → 開發者模式」。")
++                        Text("和續簽共用 Clash Mi 的連線。用行動數據時這裡會顯示未連線，開始模擬時會自動處理。另外要開啟「設定 → 隱私權與安全性 → 開發者模式」。")
+                     }
+ 
+                     Section {
+diff --git a/SideStore/Handlers/PipelineHandler.swift b/SideStore/Handlers/PipelineHandler.swift
+index f720526f..69ed00a2 100644
+--- a/SideStore/Handlers/PipelineHandler.swift
++++ b/SideStore/Handlers/PipelineHandler.swift
+@@ -209,7 +209,7 @@ final class PipelineHandler: PipelineExecutionHandler,
+     }
+     
+     func suspendToHomeScreen() async {
+-        await CellularRefreshManager.shared.turnOnDataIfNeeded()
++        await CellularRefreshManager.shared.turnOnDataIfNeeded(comingBack: false)
+         await MainActor.run {
+             _ = UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
+         }

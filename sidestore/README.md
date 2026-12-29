@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上十八處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上十九處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -25,6 +25,7 @@
 16. `patches/SideStore-stocks-score.patch`：成績單。自動下單的損益跟同一天改買 0050 比，加上定投的股息預估；都由主機計算，App 只讀取。
 17. `patches/SideStore-stocks-check.patch`：KD 健檢。每檔 KD 自動單扣費後的損益、費用占毛利多少、跟 0050 比，以及留／觀察／考慮停的建議；只讀取，不會改到下單。
 18. `patches/SideStore-refresh-on-open.patch`：台股解鎖後馬上讀取最新資料（原本 Face ID 剛通過時會漏掉第一次讀取）；續簽提示補上 Wi-Fi。
+19. `patches/SideStore-one-tap.patch`：「功能」頁可一鍵續簽、一鍵更新。用行動數據續簽多個 App 時，原本裝好簽章卻沒記下新的到期日，現在會記；續簽失敗或 App 留在背景時，也會把行動數據開回來。模擬定位在沒有 Wi-Fi 時會先短暫關閉行動數據再連線。自動續簽只在 Wi-Fi 下執行。說明文字由 WireGuard 改為 Clash Mi。
 
 ## 發佈新版
 
