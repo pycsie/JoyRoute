@@ -1,0 +1,540 @@
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+index af47c3b1..47d29fab 100644
+--- a/SideStore/Features/FeaturesViewController.swift
++++ b/SideStore/Features/FeaturesViewController.swift
+@@ -114,8 +114,9 @@ struct FeatureListView: View {
+     private func expiry(_ date: Date) -> some View {
+         let days = date.timeIntervalSinceNow / 86400
+         let time = date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
+-        let text = days <= 0 ? "簽章已到期，請接電腦重新安裝" : days < 1 ? "簽章今天內到期（\(time)）" : "簽章剩 \(Int(days)) 天（\(time) 到期）"
++        let text = days <= 0 ? "簽章已到期，請接電腦重新安裝" : days < 1 ? "今天到期（\(time)）" : "剩 \(Int(days)) 天，\(time) 到期"
+         return Label(text, systemImage: days < 2 ? "exclamationmark.triangle.fill" : "checkmark.seal")
++            .font(.subheadline)
+             .foregroundColor(days < 2 ? .orange : .secondary)
+     }
+ 
+diff --git a/SideStore/Features/JoyRoute/AppModel.swift b/SideStore/Features/JoyRoute/AppModel.swift
+index ca51f2c7..5116e5f6 100644
+--- a/SideStore/Features/JoyRoute/AppModel.swift
++++ b/SideStore/Features/JoyRoute/AppModel.swift
+@@ -2,6 +2,8 @@ import CJoyRoute
+ import CoreLocation
+ import Foundation
+ import MapKit
++@preconcurrency import UIKit
++@preconcurrency import UserNotifications
+ 
+ @available(iOS 17.4, *)
+ extension JoyRoute {
+@@ -19,6 +21,9 @@ extension JoyRoute {
+         @Published var target: CLLocationCoordinate2D?
+         @Published var waypoints: [CLLocationCoordinate2D] = []
+         @Published var savedRoutes: [SavedRoute] = []
++        @Published var savedPlaces: [SavedPlace] = []
++        /// 每次從清單選了地點就加一，讓地圖移過去。
++        @Published private(set) var focusRequest = 0
+         @Published var status = JRStatus() {
+             didSet { JoyRoute.isSimulating = isActive }
+         }
+@@ -36,6 +41,13 @@ extension JoyRoute {
+         @Published var repeatMode: RepeatMode = .once
+         @Published var vary = true
+ 
++        /// 連線斷了一段時間，定位可能已經跳回真實位置。
++        @Published private(set) var isInterrupted = false
++
++        private static let noticeID = "JoyRoute.interrupted"
++        private var watch = SimulationWatch()
++        private var owesOffer = false
++        private var routeLength = 0.0
+         private let keepAlive = KeepAlive()
+         private var timer: Timer?
+ 
+@@ -44,6 +56,7 @@ extension JoyRoute {
+             speedKmh = saved > 0 ? saved : 5
+             do {
+                 savedRoutes = try Storage.loadRoutes()
++                savedPlaces = try Storage.loadPlaces()
+                 try Core.load()
+             } catch {
+                 alert = error.localizedDescription
+@@ -52,6 +65,12 @@ extension JoyRoute {
+             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                 Task { @MainActor in self?.poll() }
+             }
++            NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
++                Task { @MainActor in
++                    guard let self, self.owesOffer, self.busy == nil else { return }
++                    self.offerResume()
++                }
++            }
+         }
+ 
+         var isActive: Bool { status.state == 1 || status.state == 2 }
+@@ -62,14 +81,73 @@ extension JoyRoute {
+ 
+         private func poll() {
+             guard busy == nil else { return }
+-            let previous = status.state
+             status = Core.status()
+-            if status.state == 3 && previous != 3 {
+-                keepAlive.stop()
+-                alert = "連線已中斷，定位可能已恢復成真實位置。請確認 Clash Mi 已連線，再重新開始。"
++            switch watch.update(state: status.state, now: Date()) {
++            case .lost:
++                isInterrupted = true
++                if UIApplication.shared.applicationState == .active {
++                    offerResume()
++                } else {
++                    owesOffer = true
++                    notifyInterrupted()
++                }
++            case .recovered:
++                isInterrupted = false
++                owesOffer = false
++                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.noticeID])
++            case nil:
++                break
+             }
+         }
+ 
++        // MARK: 中斷與恢復
++
++        private func notifyInterrupted() {
++            let content = UNMutableNotificationContent()
++            content.title = "模擬定位中斷了"
++            content.body = "定位可能已經跳回真實位置。點這裡打開隨身匣，按「恢復」就會繼續。"
++            content.sound = .default
++            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: Self.noticeID, content: content, trigger: nil))
++        }
++
++        private func offerResume() {
++            guard let top = UIApplication.shared.topViewController() else { return }
++            owesOffer = false
++            let question = UIAlertController(title: "模擬定位中斷了", message: "定位可能已經跳回真實位置。", preferredStyle: .alert)
++            question.addAction(UIAlertAction(title: "恢復", style: .default) { [weak self] _ in Task { await self?.resume() } })
++            question.addAction(UIAlertAction(title: "停止模擬", style: .destructive) { [weak self] _ in Task { await self?.stop() } })
++            question.addAction(UIAlertAction(title: "稍後", style: .cancel))
++            top.present(question, animated: true)
++        }
++
++        /// 核心一直在重試，位置和路線進度都還在；用行動數據時，要先關掉它 iOS 才接受連線。
++        func resume() async {
++            guard busy == nil else { return }
++            status = Core.status()
++            if status.state == 3, let position {
++                // 重試太久已經放棄，只能從最後的位置重新開始。
++                _ = await ensureStarted(at: position)
++                return
++            }
++            guard status.state == 2 else { return }
++            busy = "恢復連線中…"
++            let cellular = CellularRefreshManager.shared
++            await cellular.turnOffDataIfNeeded()
++            for _ in 0..<60 where Core.status().state == 2 {
++                try? await Task.sleep(nanoseconds: 500_000_000)
++            }
++            await cellular.turnOnDataIfNeeded()
++            busy = nil
++            status = Core.status()
++            if status.state != 1 { alert = "還是連不上。請確認 Clash Mi 已連線，再按一次「恢復模擬」。" }
++        }
++
++        /// 來回模式的進度會倒著走，所以只顯示百分比。
++        var routeRemaining: String? {
++            guard repeatMode != .pingPong else { return nil }
++            return RouteText.remaining(length: routeLength, progress: status.progress, speedKmh: speedKmh)
++        }
++
+         // MARK: 模擬控制
+ 
+         /// 尚未啟動時先建立連線，已啟動則直接沿用。
+@@ -143,6 +221,10 @@ extension JoyRoute {
+             if !Core.route(waypoints, speed: speedKmh / 3.6, repeatMode: repeatMode, vary: vary) {
+                 alert = "路線無效，請至少加入兩個不同的點。"
+             }
++            // 循環模式會走回起點。
++            let points = waypoints.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
++            let lap = repeatMode == .loop ? points + points.prefix(1) : points
++            routeLength = zip(lap, lap.dropFirst()).reduce(0) { $0 + $1.0.distance(from: $1.1) }
+             status = Core.status()
+         }
+ 
+@@ -228,6 +310,28 @@ extension JoyRoute {
+             do { try Storage.saveRoutes(savedRoutes) } catch { alert = error.localizedDescription }
+         }
+ 
++        func savePlace(name: String) {
++            guard let target else { return }
++            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
++            savedPlaces.append(SavedPlace(name: trimmed.isEmpty ? "未命名地點" : trimmed,
++                                          latitude: target.latitude, longitude: target.longitude))
++            persistPlaces()
++        }
++
++        func deletePlaces(at offsets: IndexSet) {
++            savedPlaces.remove(atOffsets: offsets)
++            persistPlaces()
++        }
++
++        func select(_ place: SavedPlace) {
++            target = place.coordinate
++            focusRequest += 1
++        }
++
++        private func persistPlaces() {
++            do { try Storage.savePlaces(savedPlaces) } catch { alert = error.localizedDescription }
++        }
++
+         /// 用 Apple 地圖的步行路線，把目前各點改成沿道路行走。
+         func followRoads() async {
+             guard busy == nil, waypoints.count >= 2 else { return }
+diff --git a/SideStore/Features/JoyRoute/MapScreen.swift b/SideStore/Features/JoyRoute/MapScreen.swift
+index 0d32e511..957dff50 100644
+--- a/SideStore/Features/JoyRoute/MapScreen.swift
++++ b/SideStore/Features/JoyRoute/MapScreen.swift
+@@ -32,6 +32,11 @@ extension JoyRoute {
+             }
+             .onChange(of: model.status.lat) { recenter() }
+             .onChange(of: model.status.lon) { recenter() }
++            .onChange(of: model.focusRequest) {
++                guard let target = model.target else { return }
++                follow = false
++                move(to: target)
++            }
+         }
+ 
+         private var map: some View {
+@@ -107,10 +112,11 @@ extension JoyRoute {
+             case 1:
+                 if model.status.mode == 2 {
+                     let percent = Int(model.status.progress * 100)
+-                    return (model.status.paused ? "已暫停 \(percent)%" : "路線進行中 \(percent)%", .orange)
++                    let remaining = model.routeRemaining.map { "・\($0)" } ?? ""
++                    return ((model.status.paused ? "已暫停 \(percent)%" : "\(percent)%") + remaining, .orange)
+                 }
+                 return ("模擬中", .orange)
+-            case 2: return ("重新連線中…", .yellow)
++            case 2: return (model.isInterrupted ? "已中斷" : "重新連線中…", model.isInterrupted ? .red : .yellow)
+             case 3: return ("已中斷", .red)
+             default: return nil
+             }
+@@ -129,6 +135,12 @@ extension JoyRoute {
+                 case .route: RoutePanel()
+                 }
+ 
++                if model.isInterrupted {
++                    Button { Task { await model.resume() } } label: {
++                        Label("恢復模擬", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
++                    }
++                    .buttonStyle(.borderedProminent)
++                }
+                 if model.status.state != 0 {
+                     Button(role: .destructive) { Task { await model.stop() } } label: {
+                         Label("停止並恢復真實定位", systemImage: "stop.fill").frame(maxWidth: .infinity)
+diff --git a/SideStore/Features/JoyRoute/Panels.swift b/SideStore/Features/JoyRoute/Panels.swift
+index 459b2aef..f0e1d442 100644
+--- a/SideStore/Features/JoyRoute/Panels.swift
++++ b/SideStore/Features/JoyRoute/Panels.swift
+@@ -5,14 +5,30 @@ import UniformTypeIdentifiers
+ extension JoyRoute {
+     struct PointPanel: View {
+         @EnvironmentObject private var model: AppModel
++        @State private var naming = false
++        @State private var showSaved = false
++        @State private var name = ""
+ 
+         var body: some View {
+-            if let target = model.target {
+-                Text(String(format: "%.6f, %.6f", target.latitude, target.longitude))
+-                    .font(.callout.monospacedDigit())
+-            } else {
+-                Text("點一下地圖選擇位置").foregroundStyle(.secondary)
++            HStack {
++                if let target = model.target {
++                    Text(String(format: "%.6f, %.6f", target.latitude, target.longitude))
++                        .font(.callout.monospacedDigit())
++                } else {
++                    Text("點一下地圖選擇位置").foregroundStyle(.secondary)
++                }
++                Spacer()
++                Button { name = ""; naming = true } label: { Image(systemName: "bookmark") }
++                    .accessibilityLabel("儲存這個地點")
++                    .disabled(model.target == nil)
++                Button("常用地點") { showSaved = true }
+             }
++            .alert("儲存這個地點", isPresented: $naming) {
++                TextField("名稱", text: $name)
++                Button("儲存") { model.savePlace(name: name) }
++                Button("取消", role: .cancel) {}
++            }
++            .sheet(isPresented: $showSaved) { SavedPlacesView() }
+             Button { Task { await model.moveToTarget() } } label: {
+                 Label("移到這裡", systemImage: "mappin.and.ellipse").frame(maxWidth: .infinity)
+             }
+@@ -127,6 +143,33 @@ extension JoyRoute {
+         }
+     }
+ 
++    struct SavedPlacesView: View {
++        @EnvironmentObject private var model: AppModel
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    ForEach(model.savedPlaces) { place in
++                        Button(place.name) {
++                            model.select(place)
++                            dismiss()
++                        }
++                    }
++                    .onDelete { model.deletePlaces(at: $0) }
++                }
++                .overlay {
++                    if model.savedPlaces.isEmpty {
++                        ContentUnavailableView("還沒有常用地點", systemImage: "bookmark",
++                                               description: Text("在地圖上選好位置後，按書籤圖示儲存。"))
++                    }
++                }
++                .navigationTitle("常用地點")
++                .toolbar { Button("完成") { dismiss() } }
++            }
++        }
++    }
++
+     struct SavedRoutesView: View {
+         @EnvironmentObject private var model: AppModel
+         @Environment(\.dismiss) private var dismiss
+diff --git a/SideStore/Features/JoyRoute/SimulationWatch.swift b/SideStore/Features/JoyRoute/SimulationWatch.swift
+new file mode 100644
+index 00000000..d402cf55
+--- /dev/null
++++ b/SideStore/Features/JoyRoute/SimulationWatch.swift
+@@ -0,0 +1,47 @@
++//
++//  SimulationWatch.swift
++//
++//  Rules of the location simulation that need no device, so they can be tested.
++//
++
++import Foundation
++
++/// Tells once when a simulation has been cut off, and once when it is back.
++struct SimulationWatch {
++    enum Event: Equatable { case lost, recovered }
++
++    /// Wi-Fi reconnects within a second or two; that isn't worth a notification.
++    static let patience: TimeInterval = 5
++
++    private var downSince: Date?
++    private(set) var isLost = false
++
++    /// - Parameter state: 0 off, 1 simulating, 2 reconnecting, 3 given up.
++    mutating func update(state: Int32, now: Date) -> Event? {
++        switch state {
++        case 2, 3:
++            let since = self.downSince ?? now
++            self.downSince = since
++            guard !self.isLost, state == 3 || now.timeIntervalSince(since) >= Self.patience else { return nil }
++            self.isLost = true
++            return .lost
++        default:
++            self.downSince = nil
++            guard self.isLost else { return nil }
++            self.isLost = false
++            return .recovered
++        }
++    }
++}
++
++enum RouteText {
++    /// "剩 1.8 公里・約 21 分"
++    static func remaining(length: Double, progress: Double, speedKmh: Double) -> String? {
++        guard length > 0, speedKmh > 0 else { return nil }
++        let meters = length * (1 - min(max(progress, 0), 1))
++        let distance = meters < 1000 ? "\(Int(meters.rounded())) 公尺" : String(format: "%.1f 公里", meters / 1000)
++        let minutes = Int((meters / 1000 / speedKmh * 60).rounded(.up))
++        let time = minutes < 60 ? "\(minutes) 分" : "\(minutes / 60) 小時 \(minutes % 60) 分"
++        return "剩 \(distance)・約 \(time)"
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/Storage.swift b/SideStore/Features/JoyRoute/Storage.swift
+index 7a975ab4..f56757c1 100644
+--- a/SideStore/Features/JoyRoute/Storage.swift
++++ b/SideStore/Features/JoyRoute/Storage.swift
+@@ -20,6 +20,15 @@ extension JoyRoute {
+         }
+     }
+ 
++    struct SavedPlace: Codable, Identifiable {
++        var id = UUID()
++        var name: String
++        var latitude: Double
++        var longitude: Double
++
++        var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
++    }
++
+     enum Storage {
+         /// 路線放在這個功能自己的資料夾，讀取失敗時原檔會保留。
+         private static let store = FeatureStore(id: "joyroute")
+@@ -65,6 +74,13 @@ extension JoyRoute {
+             try store.save(routes, to: "routes")
+         }
+ 
++        static func loadPlaces() throws -> [SavedPlace] {
++            try store.load([SavedPlace].self, from: "places") ?? []
++        }
++        static func savePlaces(_ places: [SavedPlace]) throws {
++            try store.save(places, to: "places")
++        }
++
+         // Apple 開發者映像的公開鏡像；掛載時 iPhone 會向 Apple 驗證簽章。
+         private static let imageBase =
+             "https://github.com/doronz88/DeveloperDiskImage/raw/refs/heads/main/PersonalizedImages/Xcode_iOS_DDI_Personalized/"
+diff --git a/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift b/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift
+index 6d6a7232..13af0b76 100644
+--- a/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift
++++ b/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift
+@@ -18,8 +18,6 @@ struct UserCustomizationsView: View {
+     @State private var selectedBackend: GatewayBackend = selectedGatewayBackendCache
+     @State private var isBackgroundServiceEnabled: Bool = UserDefaults.standard.isBackgroundServiceEnabled
+     @State private var selectedBackgroundServiceMode: BackgroundServiceMode = UserDefaults.standard.backgroundServiceMode
+-    @State private var useOnDeviceAnisette: Bool = UserDefaults.standard.useOnDeviceAnisette
+-    @State private var showAnisetteRestartConfirmation: Bool = false
+     @State private var customizeInfoPlist: Bool = UserDefaults.standard.customizeInfoPlist
+     @State private var preferSheetForInfoPlistCustomization: Bool = UserDefaults.standard.preferSheetForInfoPlistCustomization
+     @State private var customizeEntitlements: Bool = UserDefaults.standard.customizeEntitlements
+@@ -109,70 +107,6 @@ struct UserCustomizationsView: View {
+                     .cornerRadius(14)
+                 }
+ 
+-                // Section 1: ANISETTE
+-                VStack(alignment: .leading, spacing: 8) {
+-                    Text("ANISETTE")
+-                        .font(.system(size: 13, weight: .semibold))
+-                        .foregroundColor(Color.white.opacity(0.6))
+-                        .padding(.horizontal, 16)
+-                    
+-                    VStack(spacing: 0) {
+-                        toggleRow(
+-                            title: "On-Device Anisette",
+-                            subtitle: "Run ADI emulation directly on device instead of remote servers",
+-                            isOn: Binding(
+-                                get: { useOnDeviceAnisette },
+-                                set: { newValue in
+-                                    useOnDeviceAnisette = newValue
+-                                    showAnisetteRestartConfirmation = true
+-                                }
+-                            )
+-                        )
+-                        
+-                        divider
+-                        
+-                        NavigationLink(destination: AnisetteDataView()) {
+-                            HStack {
+-                                Text("Anisette Client Configuration")
+-                                    .font(.system(size: 17, weight: .bold))
+-                                    .foregroundColor(.white)
+-                                Spacer()
+-                                Image(systemName: "chevron.right")
+-                                    .font(.system(size: 14, weight: .semibold))
+-                                    .foregroundColor(Color.white.opacity(0.4))
+-                            }
+-                            .padding(.horizontal, 16)
+-                            .frame(height: 50)
+-                        }
+-                        
+-                        divider
+-                        
+-                        SwiftUI.Button(role: .destructive) {
+-                            presentResetAdiDialog()
+-                        } label: {
+-                            HStack {
+-                                VStack(alignment: .leading, spacing: 2) {
+-                                    Text("Reset adi.pb")
+-                                        .font(.system(size: 17, weight: .bold))
+-                                        .foregroundColor(.red)
+-                                    Text("Clear local Anisette provisioning data from Keychain")
+-                                        .font(.system(size: 12, weight: .regular))
+-                                        .foregroundColor(Color.white.opacity(0.6))
+-                                }
+-                                Spacer()
+-                                Image(systemName: "trash")
+-                                    .font(.system(size: 14, weight: .semibold))
+-                                    .foregroundColor(.red)
+-                            }
+-                            .padding(.horizontal, 16)
+-                            .padding(.vertical, 10)
+-                            .frame(minHeight: 50)
+-                        }
+-                    }
+-                    .background(Color.settingsRowBackground)
+-                    .cornerRadius(14)
+-                }
+-
+                 // Section: SIDESIGN
+                 VStack(alignment: .leading, spacing: 8) {
+                     Text("SIDESIGN")
+@@ -444,20 +378,6 @@ struct UserCustomizationsView: View {
+         #if !os(tvOS)
+         .navigationBarTitleDisplayMode(.large)
+         #endif
+-        .alert("Restart Required", isPresented: $showAnisetteRestartConfirmation) {
+-            SwiftUI.Button("Restart Now", role: .destructive) {
+-                Task {
+-                    await AuthManager.shared.signOut(keepCertificate: true, keepAnisetteData: false)
+-                    UserDefaults.standard.useOnDeviceAnisette = useOnDeviceAnisette
+-                    exit(0)
+-                }
+-            }
+-            SwiftUI.Button("Cancel", role: .cancel) {
+-                useOnDeviceAnisette = UserDefaults.standard.useOnDeviceAnisette
+-            }
+-        } message: {
+-            Text("Changing Anisette config will invalidate your current provisioned Anisette data and you will be signed out.\n\nThis action will require a restart, do you want to proceed?")
+-        }
+         .alert("Restart Required", isPresented: $showEMPRestartConfirmation) {
+             SwiftUI.Button("Restart Now", role: .destructive) {
+                 enableEMPforWireguard = pendingEMPOption
+@@ -1031,39 +951,6 @@ struct UserCustomizationsView: View {
+         wireGuardExportURL = url
+     }
+ 
+-    private func presentResetAdiDialog() {
+-        guard let top = UIApplication.shared.topViewController() else { return }
+-        let alertController = UIAlertController(
+-            title: NSLocalizedString("Reset adi.pb", comment: ""),
+-            message: NSLocalizedString("This will sign you out of Apple ID in SideStore and clear the provisioned adi.pb data from your Keychain. Your active signing certificate will be preserved.", comment: ""),
+-            preferredStyle: .alert
+-        )
+-        let contentVC = ResetAdiAlertViewController()
+-        alertController.setValue(contentVC, forKey: "contentViewController")
+-        
+-        let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel, handler: nil)
+-        let resetAction = UIAlertAction(title: NSLocalizedString("Reset & Sign Out", comment: ""), style: .destructive) { _ in
+-            let keepHeaders = contentVC.isKeepHeadersChecked
+-            Task {
+-                await AuthManager.shared.signOut(keepCertificate: true, keepAnisetteData: false, keepAnisetteHeaders: keepHeaders)
+-                debugLog("Reset adi.pb (keepAnisetteHeaders: \(keepHeaders)) and signed out")
+-                if let topVC = UIApplication.shared.topViewController() {
+-                    let detail = keepHeaders
+-                        ? NSLocalizedString("Signed out of Apple ID. You can now sign back in with fresh provisioning.", comment: "")
+-                        : NSLocalizedString("Signed out of Apple ID. Reset adi.pb and header configs to defaults.", comment: "")
+-                    ToastView(
+-                        text: NSLocalizedString("Cleared adi.pb!", comment: ""),
+-                        detailText: detail
+-                    ).show(in: topVC)
+-                }
+-            }
+-        }
+-        
+-        alertController.addAction(cancelAction)
+-        alertController.addAction(resetAction)
+-        top.present(alertController, animated: true, completion: nil)
+-    }
+-
+     private func applyBackendChange(_ newBackend: GatewayBackend, restartRequired: Bool) {
+         selectedBackend = newBackend
+         selectedGatewayBackendCache = newBackend

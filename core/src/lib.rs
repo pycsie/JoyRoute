@@ -20,7 +20,8 @@ use tokio::{runtime::Runtime, sync::{oneshot, watch}, time::timeout};
 
 const TICK: Duration = Duration::from_millis(500);
 const HEARTBEAT: Duration = Duration::from_secs(3);
-const MAX_RETRY: u32 = 5;
+/// 用行動數據時，要等 App 暫時關掉它才連得回去，所以至少試一小時；期間位置和路線進度都保留。
+const MAX_RETRY: u32 = 1200;
 
 const S_IDLE: i32 = 0;
 const S_ACTIVE: i32 = 1;
@@ -185,7 +186,7 @@ async fn supervise(
         *lock(&state) = S_RECONNECTING;
         tokio::select! {
             _ = stop.changed() => return Err(fail(E_SERVICE, "stop", "stopped while disconnected")),
-            _ = tokio::time::sleep(Duration::from_secs(tries as u64)) => {}
+            _ = tokio::time::sleep(Duration::from_secs(tries.min(3) as u64)) => {}
         }
     }
 }

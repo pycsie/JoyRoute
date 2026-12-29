@@ -305,4 +305,23 @@ func testReleases() {
 }
 testReleases()
 
+// MARK: Location simulation
+
+func testSimulation() {
+    let start = Date(timeIntervalSince1970: 1_000_000)
+    var watch = SimulationWatch()
+    func at(_ seconds: Double, _ state: Int32) -> SimulationWatch.Event? { watch.update(state: state, now: start + seconds) }
+    check("simulation: a short gap says nothing", at(0, 1) == nil && at(1, 2) == nil && at(3, 2) == nil && at(4, 1) == nil && at(60, 2) == nil)
+    check("simulation: a longer one is told once", at(64, 2) == nil && at(65, 2) == .lost && at(66, 2) == nil && at(600, 3) == nil && watch.isLost)
+    check("simulation: and so is its return", at(601, 1) == .recovered && at(602, 1) == nil && !watch.isLost)
+    check("simulation: giving up is told at once", at(700, 3) == .lost)
+    check("simulation: stopping it settles that", at(701, 0) == .recovered && at(702, 0) == nil)
+
+    check("route: what is left", RouteText.remaining(length: 3103, progress: 0.42, speedKmh: 5) == "剩 1.8 公里・約 22 分")
+    check("route: under a kilometre", RouteText.remaining(length: 1000, progress: 0.75, speedKmh: 5) == "剩 250 公尺・約 3 分")
+    check("route: over an hour", RouteText.remaining(length: 10_000, progress: 0, speedKmh: 5) == "剩 10.0 公里・約 2 小時 0 分")
+    check("route: nothing to tell", RouteText.remaining(length: 0, progress: 0, speedKmh: 5) == nil && RouteText.remaining(length: 9, progress: 0, speedKmh: 0) == nil)
+}
+testSimulation()
+
 exit(failed == 0 ? 0 : 1)
