@@ -364,6 +364,15 @@ func testHome() throws {
     check("home: only prices within 2%, nearest first, each stock once", items.dropFirst(2).map(\.title)
         == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉"])
     check("home: the price is shown", items[4].detail == "第 1 次攤平 93")
+    func death(_ cross: String) throws -> [String] {
+        S.homeItems(try spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#,
+                               items: "[{\"code\":\"1\",\"name\":\"甲\",\"ok\":false,\"status\":\"x\",\"kdx\":\(cross)}]")).map(\.title)
+    }
+    try check("home: already below the death cross", death(#"{"k0":80,"d0":75,"up":true,"cross":102.7,"next":true,"p":100}"#) == ["甲 明天可能死叉賣出"]
+        && death(#"{"k0":80,"d0":75,"up":true,"cross":102.7,"next":false,"above":false,"p":100}"#) == ["甲 可能死叉賣出"])
+    try check("home: close to the death cross", death(#"{"k0":80,"d0":75,"up":true,"cross":98.5,"p":100}"#) == ["甲 接近死叉價"])
+    try check("home: far from it, or K not above 70", death(#"{"k0":80,"d0":75,"up":true,"cross":95,"p":100}"#).isEmpty
+        && death(#"{"k0":60,"d0":55,"up":true,"cross":102.7,"p":100}"#).isEmpty)
     try check("home: nothing near", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#)).isEmpty)
     try check("home: no KD on the host", S.homeItems(JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
 

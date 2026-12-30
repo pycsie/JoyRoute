@@ -1,0 +1,72 @@
+diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
+index 741e7661..57a5b175 100644
+--- a/SideStore/Features/Stocks/StockHomeData.swift
++++ b/SideStore/Features/Stocks/StockHomeData.swift
+@@ -41,9 +41,9 @@ extension Stocks {
+                     detail: "\(step.label) \(plain(step.price))"
+                 )))
+             }
+-            if let cross = spread.items.first(where: { $0.code == position.code })?.kdx, cross.up, cross.k0 > 70,
+-               let distance = cross.distance, abs(distance) <= 2 {
+-                mine.append((abs(distance), HomeItem(kind: .cross, title: "\(position.name) 接近死叉價", detail: cross.text)))
++            if let cross = spread.items.first(where: { $0.code == position.code })?.kdx, cross.isNearDeath, let distance = cross.distance {
++                let title = distance < 0 ? "接近死叉價" : cross.next == true ? "明天可能死叉賣出" : "可能死叉賣出"
++                mine.append((max(-distance, 0), HomeItem(kind: .cross, title: "\(position.name) \(title)", detail: cross.text)))
+             }
+             if let nearest = mine.min(by: { $0.distance < $1.distance }) { near.append(nearest) }
+         }
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 4df20a4e..71aab5f4 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -54,6 +54,9 @@ extension Stocks {
+                 return (cross / p - 1) * 100
+             }
+ 
++            /// Close to the price where the host sells at a death cross, or already below it.
++            var isNearDeath: Bool { self.up && self.k0 > 70 && (self.distance.map { $0 >= -2 } ?? false) }
++
+             var text: String {
+                 let isNext = self.next == true
+                 let when = isNext ? "明天" : "今天"
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index 2b166530..c7d36d7f 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -307,12 +307,13 @@ extension Stocks {
+                         self.label(track.sell, color: .red, alignment: .trailing)
+                     }
+                     ForEach(track.later, id: \.label) { Text("再來 " + $0.text) }
+-                    if let cross = self.cross, cross.up, cross.k0 > 70 { Text(cross.text) }
++                    self.death
+                 }
+                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+             } else {
+                 VStack(alignment: .leading, spacing: 4) {
+-                    ForEach(self.position.nextSteps(self.config, cross: self.cross), id: \.self) { Text($0) }
++                    ForEach(self.position.steps(self.config), id: \.label) { Text($0.text).foregroundStyle(self.color($0, .orange)) }
++                    self.death
+                 }
+                 .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+             }
+@@ -341,9 +342,19 @@ extension Stocks {
+                 Text(step.label)
+                 Text("\(Stocks.plain(step.price))・\(Format.percent(step.distance))")
+             }
+-            .foregroundStyle(abs(step.distance ?? 100) <= 2 ? color : Color.secondary)
++            .foregroundStyle(self.color(step, color))
+             .accessibilityElement(children: .combine)
+         }
++
++        private func color(_ step: Spread.Trading.Position.Step, _ color: Color) -> Color {
++            abs(step.distance ?? 100) <= 2 ? color : .secondary
++        }
++
++        @ViewBuilder private var death: some View {
++            if let cross = self.cross, cross.up, cross.k0 > 70 {
++                Text(cross.text).foregroundStyle(cross.isNearDeath ? Color.orange : Color.secondary)
++            }
++        }
+     }
+ 
+     struct NearCrossView: View {
