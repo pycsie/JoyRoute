@@ -194,7 +194,11 @@ jobs:
             --latest --title "隨身匣 $AIO_BUILD" --notes-file ours/sidestore/RELEASE_NOTES.md
   # Opens every page in the simulator with made-up data. The pictures are in the log, as text.
   screens:
-    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, xcode-27]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -236,7 +240,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src/build/sim/Build/Products/Release-iphonesimulator/SideStore.app
-          key: simulator-${{ hashFiles('ours/sidestore/patches/**') }}
+          key: simulator-${{ matrix.runner }}-${{ hashFiles('ours/sidestore/patches/**') }}
       - name: Build for the simulator
         if: steps.app.outputs.cache-hit != 'true'
         working-directory: src
