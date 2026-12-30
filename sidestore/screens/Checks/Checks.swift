@@ -11,6 +11,12 @@ final class Checks: XCTestCase {
         self.app.launchEnvironment = ["STOCKS_ADDRESS": "https://127.0.0.1:8443/?token=demo"]
     }
 
+    /// Starting a test ends the app. Leaving it first is what a person does; without that it counts as a crash.
+    override func tearDown() {
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+    }
+
     private func shoot(_ name: String, after seconds: TimeInterval = 2) {
         Thread.sleep(forTimeInterval: seconds)
         try! XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/screens/\(name).png"))
@@ -43,7 +49,10 @@ final class Checks: XCTestCase {
     /// Face ID passes by itself; the first time iOS asks whether the app may use it.
     private func passLock() {
         let ok = self.springboard.buttons.matching(NSPredicate(format: "label IN {'OK', 'Allow', '好', '允許'}")).firstMatch
-        if ok.waitForExistence(timeout: 3) { ok.tap() }
+        if ok.waitForExistence(timeout: 3) {
+            self.shoot("00-face-id-question", after: 0)
+            ok.tap()
+        }
         let code = self.springboard.secureTextFields.firstMatch
         if code.waitForExistence(timeout: 2) { code.typeText("1\n") }
     }
@@ -57,6 +66,11 @@ final class Checks: XCTestCase {
     private func reveal() {
         self.press(self.text("點一下顯示金額"), "點一下顯示金額")
         self.passLock()
+        if !self.text("1,234,560").waitForExistence(timeout: 6) {
+            self.shoot("00-not-revealed", after: 0)
+            self.press(self.text("點一下顯示金額"), "點一下顯示金額")
+            self.passLock()
+        }
         self.expect("1,234,560")
     }
 
