@@ -361,7 +361,7 @@ func testHome() throws {
         == ["戊 已到加碼價", "丙 再漲 0.5% 到賣出價", "甲 再跌 1.1% 到加碼價", "丙 再漲 2% 到賣出價", "己 快低檔金叉"])
     check("home: the price is shown", items[4].detail == "第 1 次攤平 93，現價 94")
     try check("home: nothing near", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#)).isEmpty)
-    check("home: no KD on the host", S.homeItems(try JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
+    try check("home: no KD on the host", S.homeItems(JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
 
     let portfolio = try JSONDecoder().decode(S.Portfolio.self, from: Data(#"{"rows":[],"summary":{"value":2000,"invested":1000,"unreal_net":300,"n_no_px":0}}"#.utf8))
     let days = try JSONDecoder().decode(S.AssetDays.self, from: Data("""

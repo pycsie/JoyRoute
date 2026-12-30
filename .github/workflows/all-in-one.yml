@@ -223,8 +223,8 @@ jobs:
           done
           xcodebuild -version
           xcrun simctl list devices available -j | python3 -c "
-          import json, sys
-          found = [(r.split('iOS-')[1], d['name'], d['udid']) for r, ds in json.load(sys.stdin)['devices'].items() if 'iOS-' in r for d in ds if d['name'].startswith('iPhone')]
+          import json, re, sys
+          found = [(r.split('iOS-')[1], d['name'], d['udid']) for r, ds in json.load(sys.stdin)['devices'].items() if re.search(r'iOS-[0-9-]+$', r) for d in ds if d['name'].startswith('iPhone')]
           newest = max(found, key=lambda f: [int(n) for n in f[0].split('-')])[0]
           here = [f for f in found if f[0] == newest]
           print(here, file=sys.stderr)
