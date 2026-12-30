@@ -237,7 +237,7 @@ jobs:
       - run: brew install ldid xcodegen
       - name: Restore the simulator app
         id: app
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: src/build/sim/Build/Products/Release-iphonesimulator/SideStore.app
           key: simulator-${{ matrix.runner }}-${{ hashFiles('ours/sidestore/patches/**') }}
@@ -250,6 +250,12 @@ jobs:
             -destination "id=$(cat ../udid)" -derivedDataPath build/sim ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM= ORG_IDENTIFIER=com.SideStore > build.log 2>&1 || { grep -nE "error:|fatal:|failed" build.log | sort -u | head -60; tail -30 build.log; exit 1; }
           find build/sim/Build/Products -maxdepth 2 -name "*.app"
+      - name: Keep the simulator app
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: src/build/sim/Build/Products/Release-iphonesimulator/SideStore.app
+          key: ${{ steps.app.outputs.cache-primary-key }}
       - name: Tap through every page
         run: |
           mkdir -p /tmp/screens
@@ -264,6 +270,10 @@ jobs:
           sed 's/$(APP_GROUP_IDENTIFIER)/com.SideStore.SideStore/' src/AltStore/AltStoreFree.entitlements > app.entitlements
           codesign -f -s - --entitlements app.entitlements "$app"
           xcrun simctl install "$D" "$app"
+          # A phone with Face ID, and a face that always fits.
+          xcrun simctl spawn "$D" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+          xcrun simctl spawn "$D" notifyutil -p com.apple.BiometricKit.enrollmentChanged
+          (while sleep 1; do xcrun simctl spawn "$D" notifyutil -p com.apple.BiometricKit_Sim.pearl.match; done) > /dev/null 2>&1 &
           cd ours/sidestore/screens && xcodegen generate -q
           xcodebuild test -project Screens.xcodeproj -scheme Checks -destination "id=$D" > /tmp/test.log 2>&1 || echo "tests failed" > /tmp/failed
           grep -E "error:|Test Case|missing" /tmp/test.log | cut -c1-300 || true

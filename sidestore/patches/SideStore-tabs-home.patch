@@ -70,10 +70,10 @@ index dbf0f54d..9c595056 100644
      }
 diff --git a/SideStore/Features/FeatureTabs.swift b/SideStore/Features/FeatureTabs.swift
 new file mode 100644
-index 00000000..3a6237bb
+index 00000000..02c147f4
 --- /dev/null
 +++ b/SideStore/Features/FeatureTabs.swift
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,192 @@
 +//
 +//  FeatureTabs.swift
 +//
@@ -246,8 +246,9 @@ index 00000000..3a6237bb
 +
 +        _ = FeatureListModel.shared
 +        FeatureRouter.shared.tabBarController = self
++        self.tabBar.tintColor = .systemBlue
 +        self.setViewControllers(FeatureTab.allCases.map { tab in
-+            let viewController = UIHostingController(rootView: tab.makeView())
++            let viewController = UIHostingController(rootView: tab.makeView().tint(.blue))
 +            viewController.tabBarItem = UITabBarItem(title: tab.title, image: UIImage(systemName: tab.icon), tag: tab.rawValue)
 +            return viewController
 +        }, animated: false)
@@ -574,7 +575,7 @@ index 47d29fab..00000000
 -}
 diff --git a/SideStore/Features/HomeScreen.swift b/SideStore/Features/HomeScreen.swift
 new file mode 100644
-index 00000000..49220aa3
+index 00000000..f4c122ab
 --- /dev/null
 +++ b/SideStore/Features/HomeScreen.swift
 @@ -0,0 +1,234 @@
@@ -780,7 +781,7 @@ index 00000000..49220aa3
 +                    }
 +                    Spacer()
 +                    if case .available(let release) = self.updater.phase {
-+                        Text("有新版本 \(release.build)").foregroundStyle(Color.accentColor)
++                        Text("有新版本 \(release.build)").foregroundStyle(.tint)
 +                    } else {
 +                        Text("版本 \(AppUpdater.currentBuild)").foregroundStyle(.secondary)
 +                    }
@@ -1095,10 +1096,10 @@ index a86c89aa..fe8b41ec 100644
  }
 diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
 new file mode 100644
-index 00000000..26efb4dd
+index 00000000..45e3182c
 --- /dev/null
 +++ b/SideStore/Features/Stocks/StockHomeData.swift
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,78 @@
 +//
 +//  StockHomeData.swift
 +//
@@ -1117,7 +1118,7 @@ index 00000000..26efb4dd
 +    }
 +
 +    /// What may happen soon: trouble and open orders first, then holdings within 2% of a price where
-+    /// the host acts, nearest first, then stocks near a golden cross.
++    /// the host acts, nearest first and each only once, then stocks near a golden cross.
 +    static func homeItems(_ spread: Spread) -> [HomeItem] {
 +        guard let trading = spread.kdt else { return [] }
 +        var items = [HomeItem]()
@@ -1130,11 +1131,12 @@ index 00000000..26efb4dd
 +
 +        var near = [(distance: Double, item: HomeItem)]()
 +        for position in trading.pos where position.qty > 0 {
++            var mine = [(distance: Double, item: HomeItem)]()
 +            for step in position.steps(trading.cfg) {
 +                guard let distance = step.distance, abs(distance) <= 2 || (distance > 0) == step.isBuy else { continue }
 +                let isReached = step.isBuy ? distance >= 0 : distance <= 0
 +                let gap = isReached ? "已到" : (step.isBuy ? "再跌 " : "再漲 ") + plain(abs(distance), digits: 1) + "% 到"
-+                near.append((isReached ? 0 : abs(distance), HomeItem(
++                mine.append((isReached ? 0 : abs(distance), HomeItem(
 +                    kind: step.isBuy ? .buy : .sell,
 +                    title: "\(position.name) \(gap)\(step.isBuy ? "加碼價" : "賣出價")",
 +                    detail: "\(step.label) \(plain(step.price))，現價 \(plain(position.now ?? 0))"
@@ -1142,8 +1144,9 @@ index 00000000..26efb4dd
 +            }
 +            if let cross = spread.items.first(where: { $0.code == position.code })?.kdx, cross.up, cross.k0 > 70,
 +               let distance = cross.distance, abs(distance) <= 2 {
-+                near.append((abs(distance), HomeItem(kind: .sell, title: "\(position.name) 接近死叉價", detail: cross.text)))
++                mine.append((abs(distance), HomeItem(kind: .cross, title: "\(position.name) 接近死叉價", detail: cross.text)))
 +            }
++            if let nearest = mine.min(by: { $0.distance < $1.distance }) { near.append(nearest) }
 +        }
 +        items += near.sorted { $0.distance < $1.distance }.map(\.item)
 +        items += spread.nearCross.map { HomeItem(kind: .cross, title: "\($0.name) 快低檔金叉", detail: $0.kdx?.text ?? "") }

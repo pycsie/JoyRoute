@@ -357,8 +357,8 @@ func testHome() throws {
     [{"code":"8","name":"己","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":101,"p":100,"auto":"auto"}}]
     """))
     check("home: trouble and orders first", items.prefix(2).map(\.kind) == [.problem, .order] && items[1].title == "買 丁 委託中")
-    check("home: only prices within 2%, nearest first", items.dropFirst(2).map(\.title)
-        == ["戊 已到加碼價", "丙 再漲 0.5% 到賣出價", "甲 再跌 1.1% 到加碼價", "丙 再漲 2% 到賣出價", "己 快低檔金叉"])
+    check("home: only prices within 2%, nearest first, each stock once", items.dropFirst(2).map(\.title)
+        == ["戊 已到加碼價", "丙 再漲 0.5% 到賣出價", "甲 再跌 1.1% 到加碼價", "己 快低檔金叉"])
     check("home: the price is shown", items[4].detail == "第 1 次攤平 93，現價 94")
     try check("home: nothing near", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#)).isEmpty)
     try check("home: no KD on the host", S.homeItems(JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
