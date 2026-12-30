@@ -195,6 +195,9 @@ jobs:
             --latest --title "隨身匣 $AIO_BUILD" --notes-file ours/sidestore/RELEASE_NOTES.md
   # Opens every page in the simulator with made-up data. The pictures are in the log, as text.
   screens:
+    # Publishing comes first when Macs are scarce.
+    needs: build
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
