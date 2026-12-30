@@ -1454,7 +1454,7 @@ index def3fd6a..b90f792c 100644
              if let system = self.system.answer {
                  Section("主機") {
 diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
-index b1e4dab2..f99432d2 100644
+index b1e4dab2..6601cc4e 100644
 --- a/SideStore/Features/Stocks/StocksScreen.swift
 +++ b/SideStore/Features/Stocks/StocksScreen.swift
 @@ -58,46 +58,94 @@ extension Stocks {
@@ -1658,7 +1658,7 @@ index b1e4dab2..f99432d2 100644
                      self.warnings(portfolio)
                      Section {
                          if portfolio.rows.isEmpty { Text("主機上目前沒有持股。").foregroundStyle(.secondary) }
-@@ -189,23 +254,50 @@ extension Stocks {
+@@ -189,23 +254,53 @@ extension Stocks {
                              Button { self.selected = row } label: { HoldingRow(row: row).contentShape(Rectangle()) }
                                  .buttonStyle(.plain)
                          }
@@ -1694,7 +1694,10 @@ index b1e4dab2..f99432d2 100644
 +                            }
 +                            .font(.caption)
                          }
-+                        .padding(.vertical, 4)
++                        .padding(.horizontal).padding(.vertical, 8)
++                        // The header stays at the top; without a background the rows show through it.
++                        .background(Color(uiColor: .systemBackground))
++                        .listRowInsets(EdgeInsets())
                      }
                  }
              }
@@ -1717,7 +1720,7 @@ index b1e4dab2..f99432d2 100644
              .modifier(ConfirmModifier(pending: self.$pending))
              .task { await self.days.load() }
              // Every 10 seconds while the market is open, like the host's page.
-@@ -319,33 +411,106 @@ extension Stocks {
+@@ -319,33 +414,106 @@ extension Stocks {
          }
      }
  

@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上二十一處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上二十二處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -28,6 +28,7 @@
 19. `patches/SideStore-one-tap.patch`：「功能」頁可一鍵續簽、一鍵更新。用行動數據續簽多個 App 時，原本裝好簽章卻沒記下新的到期日，現在會記；續簽失敗或 App 留在背景時，也會把行動數據開回來。模擬定位在沒有 Wi-Fi 時會先短暫關閉行動數據再連線。自動續簽只在 Wi-Fi 下執行。說明文字由 WireGuard 改為 Clash Mi。
 20. `patches/SideStore-resume.patch`：模擬定位斷線超過五秒會跳通知，按「恢復」就從原本的位置和路線進度繼續；核心會持續重試至少一小時。可儲存常用地點，路線顯示剩餘距離與時間。User Customizations 拿掉 Anisette 區塊，避免誤按後被登出。
 21. `patches/SideStore-fall.patch`：KD 頁的加碼資金試算：所有持股同時跌到各段加碼門檻時，還要投入多少、帳上的錢夠不夠、帳面損益多少。用主機原本就提供的資料在手機上計算，不會改到下單。模擬定位會記住最近用過的 10 個位置。
+22. `patches/SideStore-tabs-home.patch`：iPhone 底部改成首頁、資產、KD、定位、更多五個分頁，取代「功能」頁。首頁列出總市值、接近買賣價的股票、模擬定位、最新通知與簽章；金額和通知內容要通過 Face ID 才顯示，App 進背景後重新遮住。資產改成現價、均價、損益的表格。續簽、更新、其他台股頁和 SideStore 原本的五個頁面收進「更多」。每一頁各自防護：某一頁閃退只停用那個功能，可在原頁重新開啟。iPad 和 iOS 16 以下維持 SideStore 原本的分頁，不含個人功能。
 
 ## 發佈新版
 
@@ -38,6 +39,8 @@
 ## 建置
 
 推送到 `all-in-one` 分支時，`.github/workflows/all-in-one.yml` 會先測試自動續簽、功能停用、存檔和台股資料的規則，以及模擬定位核心，再用官方的建置步驟產生未簽署的 IPA，檔名是 `AllInOne-<Mac 機型>`，兩種機型的內容用同一份原始碼。
+
+同一個 workflow 會另外編一份模擬器版，用 `sidestore/screens/` 的假主機和自動點擊把每一頁開過一次；截圖以文字印在建置紀錄裡。這項檢查不會擋住發佈。
 
 ## 授權
 

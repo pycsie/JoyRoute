@@ -23,9 +23,9 @@ jobs:
       SIDESTORE_COMMIT: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
       SIDESIGN_COMMIT: 752d1ef602aa792a432ffa1e71646dc1ecf7363c
       MINIMUXER_COMMIT: f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb
-      VERSION: 0.7.0-login.18+452e5f9
+      VERSION: 0.7.0-login.19+452e5f9
       # Raise this together with sidestore/RELEASE_NOTES.md to publish a new version.
-      AIO_BUILD: "18"
+      AIO_BUILD: "19"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -158,6 +158,7 @@ jobs:
           grep -qF "/api/autobuy/brief" strings.txt
           grep -qF "CellularRefresh.owesData" strings.txt
           grep -qF "JoyRoute.interrupted" strings.txt
+          grep -qF "arrow.up.right.circle" strings.txt
           if grep -qF "Reset adi.pb" strings.txt; then exit 1; fi
           /usr/libexec/PlistBuddy -c "Print NSFaceIDUsageDescription" "$app/Info.plist"
           grep -qF "<MacBookPro18,3> <Mac OS X;26.6;25F84>" strings.txt
@@ -263,6 +264,8 @@ jobs:
           python3 ours/sidestore/screens/host.py cert.pem key.pem > /tmp/host.log 2>&1 &
           D=$(cat udid)
           xcrun simctl bootstatus "$D"
+          # The first launch right after booting can take longer than the test waits.
+          sleep 45
           xcrun simctl keychain "$D" add-root-cert cert.pem
           xcrun simctl ui "$D" appearance dark
           app=src/build/sim/Build/Products/Release-iphonesimulator/SideStore.app
