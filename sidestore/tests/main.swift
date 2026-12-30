@@ -174,6 +174,10 @@ func testStockPages() throws {
     let trading = spread.kdt!
     check("next steps count dividends back in", trading.pos[0].nextSteps(trading.cfg, cross: nil)
         == ["停利 103（+5.1%）", "先賣一半 101.5（+3.6%）", "第 2 次攤平 90.8（-7.3%）"])
+    let track = trading.pos[0].track(trading.cfg)
+    check("track: between buying more and the nearest sale", track?.buy.price == 90.8 && track?.sell.label == "先賣一半" && track?.later.map(\.label) == ["停利"]
+        && abs((track?.place ?? 0) - (98 - 90.8) / (101.5 - 90.8)) < 0.001)
+    check("track: none without a price or a sale", trading.pos[1].track(trading.cfg) == nil)
     check("next steps without a price", trading.pos[1].nextSteps(trading.cfg, cross: nil) == ["第 1 次攤平 46.5"])
 
     let market = try read(S.Market.self, """
@@ -359,7 +363,7 @@ func testHome() throws {
     check("home: trouble and orders first", items.prefix(2).map(\.kind) == [.problem, .order] && items[1].title == "買 丁 委託中")
     check("home: only prices within 2%, nearest first, each stock once", items.dropFirst(2).map(\.title)
         == ["戊 已到加碼價", "丙 再漲 0.5% 到賣出價", "甲 再跌 1.1% 到加碼價", "己 快低檔金叉"])
-    check("home: the price is shown", items[4].detail == "第 1 次攤平 93，現價 94")
+    check("home: the price is shown", items[4].detail == "第 1 次攤平 93")
     try check("home: nothing near", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#)).isEmpty)
     try check("home: no KD on the host", S.homeItems(JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
 

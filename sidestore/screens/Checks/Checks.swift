@@ -106,8 +106,15 @@ final class Checks: XCTestCase {
         self.app.swipeUp()
         self.shoot("08-assets-end")
         self.tab("KD")
-        self.expect("已實現")
+        self.expect("下一步")
         self.shoot("09-kd")
+        self.app.swipeUp(velocity: .slow)
+        self.shoot("09-kd-tiles")
+        for (index, tile) in ["今年已實現", "要準備", "KD 健檢", "快低檔金叉"].enumerated() {
+            self.press(self.button(tile), tile)
+            self.shoot("09-kd-tile\(index + 1)")
+            self.close()
+        }
         self.tab("首頁")
         self.expect("1,234,560")
     }
@@ -139,6 +146,12 @@ final class Checks: XCTestCase {
         self.tab("定位")
         self.shoot("30-map", after: 6)
         self.app.alerts.buttons.firstMatch.tap()
+        self.app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.35)).tap()
+        self.press(self.button("儲存這個地點"), "儲存這個地點")
+        let name = self.app.textFields["名稱"]
+        if name.waitForExistence(timeout: 4) { name.typeText("示範公園") }
+        self.press(self.app.buttons["儲存"], "儲存")
+        self.expect("示範公園")
         self.shoot("31-map")
         self.tab("首頁")
         self.expect("總市值")

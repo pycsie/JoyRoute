@@ -1,0 +1,664 @@
+diff --git a/SideStore/Features/JoyRoute/AppModel.swift b/SideStore/Features/JoyRoute/AppModel.swift
+index ac7d22b7..488a324f 100644
+--- a/SideStore/Features/JoyRoute/AppModel.swift
++++ b/SideStore/Features/JoyRoute/AppModel.swift
+@@ -326,6 +326,18 @@ extension JoyRoute {
+             persistPlaces()
+         }
+ 
++        /// 常用的在前，再來是最近用過的；同一個地方只列一次。
++        var quickPlaces: [SavedPlace] {
++            (savedPlaces + recentPlaces).reduce(into: []) { list, place in
++                if list.count < 8, !list.contains(where: { $0.isSame(as: place) }) { list.append(place) }
++            }
++        }
++
++        func name(of c: CLLocationCoordinate2D) -> String? {
++            let here = SavedPlace(name: "", latitude: c.latitude, longitude: c.longitude)
++            return (savedPlaces + recentPlaces).first { $0.isSame(as: here) }?.name
++        }
++
+         func select(_ place: SavedPlace) {
+             target = place.coordinate
+             focusRequest += 1
+diff --git a/SideStore/Features/JoyRoute/MapScreen.swift b/SideStore/Features/JoyRoute/MapScreen.swift
+index 52748ccd..dec1afeb 100644
+--- a/SideStore/Features/JoyRoute/MapScreen.swift
++++ b/SideStore/Features/JoyRoute/MapScreen.swift
+@@ -156,8 +156,11 @@ extension JoyRoute {
+                     .buttonStyle(.bordered)
+                 }
+             }
++            .controlSize(.large)
+             .padding()
+-            .background(.regularMaterial)
++            .background {
++                UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24).fill(.regularMaterial).ignoresSafeArea(edges: .bottom)
++            }
+             .disabled(model.busy != nil)
+         }
+ 
+diff --git a/SideStore/Features/JoyRoute/Panels.swift b/SideStore/Features/JoyRoute/Panels.swift
+index 9a6f2e88..147b1249 100644
+--- a/SideStore/Features/JoyRoute/Panels.swift
++++ b/SideStore/Features/JoyRoute/Panels.swift
+@@ -12,8 +12,12 @@ extension JoyRoute {
+         var body: some View {
+             HStack {
+                 if let target = model.target {
+-                    Text(String(format: "%.6f, %.6f", target.latitude, target.longitude))
+-                        .font(.callout.monospacedDigit())
++                    VStack(alignment: .leading, spacing: 1) {
++                        if let name = model.name(of: target) { Text(name).font(.headline) }
++                        Text(String(format: "%.6f, %.6f", target.latitude, target.longitude))
++                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
++                    }
++                    .lineLimit(1).minimumScaleFactor(0.7)
+                 } else {
+                     Text("點一下地圖選擇位置").foregroundStyle(.secondary)
+                 }
+@@ -29,6 +33,16 @@ extension JoyRoute {
+                 Button("取消", role: .cancel) {}
+             }
+             .sheet(isPresented: $showSaved) { SavedPlacesView() }
++            if !model.quickPlaces.isEmpty {
++                ScrollView(.horizontal, showsIndicators: false) {
++                    HStack(spacing: 8) {
++                        ForEach(model.quickPlaces) { place in
++                            Button(place.name) { model.select(place) }.buttonBorderShape(.capsule)
++                        }
++                    }
++                }
++                .buttonStyle(.bordered).controlSize(.regular)
++            }
+             Button { Task { await model.moveToTarget() } } label: {
+                 Label("移到這裡", systemImage: "mappin.and.ellipse").frame(maxWidth: .infinity)
+             }
+diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
+index 45e3182c..83ba348b 100644
+--- a/SideStore/Features/Stocks/StockHomeData.swift
++++ b/SideStore/Features/Stocks/StockHomeData.swift
+@@ -37,7 +37,7 @@ extension Stocks {
+                 mine.append((isReached ? 0 : abs(distance), HomeItem(
+                     kind: step.isBuy ? .buy : .sell,
+                     title: "\(position.name) \(gap)\(step.isBuy ? "加碼價" : "賣出價")",
+-                    detail: "\(step.label) \(plain(step.price))，現價 \(plain(position.now ?? 0))"
++                    detail: "\(step.label) \(plain(step.price))"
+                 )))
+             }
+             if let cross = spread.items.first(where: { $0.code == position.code })?.kdx, cross.up, cross.k0 > 70,
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index 52c98ad6..4df20a4e 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -167,6 +167,24 @@ extension Stocks {
+                     return steps
+                 }
+ 
++                /// Where the price is between the next price to buy more at and the next one to sell at.
++                struct Track {
++                    let buy: Step
++                    let sell: Step
++                    /// Selling prices further away.
++                    let later: [Step]
++                    /// 0 at the buying price, 1 at the selling price.
++                    let place: Double
++                }
++
++                /// Nil when one of the two is missing, such as a stock that is held until its death cross.
++                func track(_ config: Config) -> Track? {
++                    let steps = self.steps(config)
++                    let sells = steps.filter { !$0.isBuy }.sorted { $0.price < $1.price }
++                    guard let now = self.now, now > 0, let buy = steps.first(where: \.isBuy), let sell = sells.first, sell.price > buy.price else { return nil }
++                    return Track(buy: buy, sell: sell, later: Array(sells.dropFirst()), place: min(max((now - buy.price) / (sell.price - buy.price), 0), 1))
++                }
++
+                 func nextSteps(_ config: Config, cross: Cross?) -> [String] {
+                     guard self.qty > 0 else { return [] }
+                     var texts = self.steps(config).map(\.text)
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index 3677e310..2b166530 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -9,22 +9,25 @@ import SwiftUI
+ extension Stocks {
+     struct KDPage: View {
+         private enum Sheet: String, Identifiable {
+-            case check, fall, spreads, watchlist, trading
++            case year, near, check, fall, spreads, watchlist, trading
+             var id: Self { self }
+         }
+ 
+         @ObservedObject var holdings: Remote<Portfolio>
+         @ObservedObject var spread: Remote<Spread>
++        @ObservedObject var score: Remote<Score>
++        @ObservedObject var auto: Remote<AutoInvest>
+         @State private var sheet: Sheet?
+-        @AppStorage("Features.stocks.goal") private var goal = 0.0
+         @AppStorage("Features.stocks.reserve") private var reserve = 0.0
++        @Environment(\.dynamicTypeSize) private var typeSize
+ 
+         var body: some View {
+             List {
+                 StatusRows(remote: self.holdings)
+                 if let kd = self.holdings.answer?.kd {
+-                    if let year = kd.year { self.yearSection(year, isEnabled: kd.enabled) }
+-                    self.todaySections
++                    self.todaySections(isEnabled: kd.enabled)
++                    self.tiles(kd)
++                    self.notesSection
+                     if let drift = kd.drift, !drift.isEmpty { self.driftSection(drift) }
+                     if let fund = kd.fund { self.fundSection(fund) }
+                     self.stocksSection(kd)
+@@ -33,7 +36,6 @@ extension Stocks {
+                     Section { Text("主機沒有提供 KD 資料。").foregroundStyle(.secondary) }
+                 }
+                 Section {
+-                    Button("KD 健檢（該留還是該停）") { self.sheet = .check }
+                     Button("區間價差清單") { self.sheet = .spreads }
+                     Button("KD 觀察名單") { self.sheet = .watchlist }
+                     Button("交易設定（需要 PIN）") { self.sheet = .trading }
+@@ -45,6 +47,8 @@ extension Stocks {
+             }
+             .sheet(item: self.$sheet) { sheet in
+                 switch sheet {
++                case .year:      if let year = self.holdings.answer?.kd?.year { YearView(year: year) }
++                case .near:      NearCrossView(spread: self.spread)
+                 case .check:     CheckView(score: Host.shared.score)
+                 case .fall:      FallView(spread: self.spread, auto: Host.shared.auto)
+                 case .spreads:   SpreadsView(spread: self.spread)
+@@ -52,6 +56,10 @@ extension Stocks {
+                 case .trading:   TradeSettingsView(spread: self.spread)
+                 }
+             }
++            .task {
++                await self.score.load()
++                await self.auto.load()
++            }
+             .task {
+                 await Stocks.keepFresh({
+                     await self.holdings.load()
+@@ -61,7 +69,7 @@ extension Stocks {
+         }
+ 
+         /// Orders that are open now, what is about to signal, and where each holding acts next.
+-        @ViewBuilder private var todaySections: some View {
++        @ViewBuilder private func todaySections(isEnabled: Bool?) -> some View {
+             if let error = self.spread.error {
+                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+             }
+@@ -74,38 +82,88 @@ extension Stocks {
+                         ForEach(Array(trading.orders.enumerated()), id: \.offset) { _, order in self.orderRow(order) }
+                     }
+                 }
+-                let near = answer.nearCross
+-                if !near.isEmpty {
+-                    Section("快低檔金叉") {
+-                        ForEach(near) { item in
+-                            VStack(alignment: .leading, spacing: 3) {
+-                                HStack {
+-                                    Text(item.name).font(.headline)
+-                                    Text(item.code).font(.footnote).foregroundStyle(.secondary)
+-                                    Spacer()
+-                                    if item.kdx?.auto == "remind" { Text("只提醒").font(.footnote).foregroundStyle(.secondary) }
+-                                }
+-                                if let cross = item.kdx { CrossText(cross: cross) }
++                let held = trading.pos.filter { $0.qty > 0 }
++                Section {
++                    if held.isEmpty { Text("KD 目前沒有持股").foregroundStyle(.secondary) }
++                    ForEach(held) { position in
++                        VStack(alignment: .leading, spacing: 6) {
++                            HStack(alignment: .firstTextBaseline) {
++                                Text(position.name).font(.headline)
++                                Text(Format.price(position.now)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
++                                Spacer()
++                                Text(Format.percent(position.ret_net)).font(.headline.monospacedDigit()).foregroundStyle(Format.color(position.ret_net))
+                             }
++                            NextSteps(position: position, config: trading.cfg, cross: answer.items.first { $0.code == position.code }?.kdx)
+                         }
++                        .padding(.vertical, 2)
++                    }
++                } header: {
++                    HStack {
++                        Text("持有中・下一步")
++                        Spacer()
++                        if let isEnabled { Text(isEnabled ? "自動下單啟用中" : "自動下單已停用") }
+                     }
+                 }
+-                let held = trading.pos.filter { $0.qty > 0 }
+-                if !held.isEmpty {
+-                    Section("持有中・下一步") {
+-                        ForEach(held) { position in
+-                            self.nextRow(position, trading.cfg, cross: answer.items.first { $0.code == position.code }?.kdx)
+-                        }
++            }
++        }
++
++        // MARK: Tiles
++
++        private func tiles(_ kd: KD) -> some View {
++            Section {
++                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: self.typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
++                    if let year = kd.year {
++                        self.tile("今年已實現", Format.signed(year.pnl), "賣出 \(year.n) 筆，賺 \(year.win) 筆", color: Format.color(year.pnl)) { self.sheet = .year }
++                    }
++                    if let fall = self.spread.answer?.kdt?.falls.last { self.fallTile(fall) }
++                    self.checkTile
++                    if let near = self.spread.answer?.nearCross {
++                        self.tile("快低檔金叉", "\(near.count) 檔", near.isEmpty ? "目前沒有" : near.map(\.name).joined(separator: "、")) { self.sheet = .near }
+                     }
+                 }
+-                if let notes = trading.notes, !notes.isEmpty {
+-                    Section {
+-                        DisclosureGroup("最近紀錄") {
+-                            ForEach(Array(notes.suffix(10).reversed().enumerated()), id: \.offset) { _, note in
+-                                VStack(alignment: .leading, spacing: 2) {
+-                                    Text(note.t.dropFirst(5).prefix(11)).font(.caption).foregroundStyle(.secondary)
+-                                    Text(note.msg).font(.footnote)
+-                                }
++                .listRowInsets(EdgeInsets())
++                .listRowBackground(Color.clear)
++            }
++        }
++
++        private func tile(_ title: String, _ value: String, _ detail: String, color: Color = .primary, action: @escaping () -> Void) -> some View {
++            Button(action: action) {
++                VStack(alignment: .leading, spacing: 3) {
++                    Text(title).font(.footnote).foregroundStyle(.secondary)
++                    Text(value).font(.title3.bold().monospacedDigit()).foregroundStyle(color)
++                    Text(detail).font(.footnote).foregroundStyle(.secondary)
++                }
++                .lineLimit(1).minimumScaleFactor(0.7)
++                .frame(maxWidth: .infinity, alignment: .leading)
++                .padding(14)
++                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
++                .contentShape(Rectangle())
++            }
++            .buttonStyle(.plain)
++        }
++
++        private func fallTile(_ fall: Fall) -> some View {
++            let missing = self.auto.answer?.summary?.freeForAveraging.map { fall.amount - $0 }
++            let detail = missing.map { $0 <= 0 ? "帳上的錢夠" : "還差 \(Format.tenThousands($0))" } ?? "看每一段要多少"
++            return self.tile("全跌 \(Stocks.plain(fall.level))% 要準備", Format.tenThousands(fall.amount), detail, color: (missing ?? 0) > 0 ? .orange : .primary) { self.sheet = .fall }
++        }
++
++        private var checkTile: some View {
++            let stops = (self.score.answer?.kd ?? []).filter { $0.verdict == "stop" }.count
++            let all = self.score.answer?.kd_all
++            let value = stops > 0 ? "\(stops) 檔考慮停" : all?.advice ?? "看結果"
++            let detail = all?.diff.map { "比 0050 " + Format.signed($0) } ?? "該留還是該停"
++            return self.tile("KD 健檢", value, detail, color: stops > 0 ? .orange : .primary) { self.sheet = .check }
++        }
++
++        @ViewBuilder private var notesSection: some View {
++            if let notes = self.spread.answer?.kdt?.notes, !notes.isEmpty {
++                Section {
++                    DisclosureGroup("最近紀錄") {
++                        ForEach(Array(notes.suffix(10).reversed().enumerated()), id: \.offset) { _, note in
++                            VStack(alignment: .leading, spacing: 2) {
++                                Text(note.t.dropFirst(5).prefix(11)).font(.caption).foregroundStyle(.secondary)
++                                Text(note.msg).font(.footnote)
+                             }
+                         }
+                     }
+@@ -125,53 +183,6 @@ extension Stocks {
+             }
+         }
+ 
+-        private func nextRow(_ position: Spread.Trading.Position, _ config: Spread.Trading.Config, cross: Spread.Cross?) -> some View {
+-            VStack(alignment: .leading, spacing: 4) {
+-                HStack {
+-                    Text(position.name).font(.headline)
+-                    Text("現價 \(Format.price(position.now))").font(.footnote).foregroundStyle(.secondary)
+-                    Spacer()
+-                    Text(Format.percent(position.ret_net)).font(.callout.bold().monospacedDigit()).foregroundStyle(Format.color(position.ret_net))
+-                }
+-                ForEach(position.nextSteps(config, cross: cross), id: \.self) { Text($0).font(.footnote.monospacedDigit()).foregroundStyle(.secondary) }
+-            }
+-            .padding(.vertical, 1)
+-        }
+-
+-        private func yearSection(_ year: KD.Year, isEnabled: Bool?) -> some View {
+-            Section {
+-                VStack(alignment: .leading, spacing: 4) {
+-                    Text("已實現").font(.subheadline).foregroundStyle(.secondary)
+-                    Text(Format.signed(year.pnl)).font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
+-                        .foregroundStyle(Format.color(year.pnl))
+-                    Text("賣出 \(year.n) 筆，賺 \(year.win) 筆").font(.footnote).foregroundStyle(.secondary)
+-                }
+-                .padding(.vertical, 4)
+-                if self.goal > 0 {
+-                    VStack(alignment: .leading, spacing: 6) {
+-                        ProgressView(value: min(max(year.pnl / self.goal, 0), 1))
+-                        Text("目標 \(Format.tenThousands(self.goal))，達成 \((year.pnl / self.goal).formatted(.percent.precision(.fractionLength(0))))")
+-                            .font(.footnote).foregroundStyle(.secondary)
+-                    }
+-                }
+-                if year.months.count > 1 {
+-                    Chart(year.months) { month in
+-                        BarMark(x: .value("月份", "\(Int(month.m.suffix(2)) ?? 0) 月"), y: .value("損益", month.pnl))
+-                            .foregroundStyle(month.pnl >= 0 ? Color.red : Color.green)
+-                    }
+-                    .frame(height: 150)
+-                }
+-            } header: {
+-                HStack {
+-                    Text("\(year.year) 年")
+-                    Spacer()
+-                    if let isEnabled { Text(isEnabled ? "自動下單啟用中" : "自動下單已停用") }
+-                }
+-            } footer: {
+-                Text("只算 KD 自動下單，已扣手續費和證交稅。")
+-            }
+-        }
+-
+         private func driftSection(_ rows: [KD.Drift]) -> some View {
+             Section {
+                 ForEach(rows) { row in
+@@ -210,7 +221,6 @@ extension Stocks {
+                 LabeledContent("已投入（\(fund.n_pos) 檔）", value: Format.tenThousands(fund.invested))
+                 LabeledContent("持股攤滿還要", value: Format.tenThousands(fund.avg_left))
+                 LabeledContent("未持有的各買一份", value: Format.tenThousands(fund.unheld_first))
+-                Button("加碼資金試算（跌下去要準備多少）") { self.sheet = .fall }
+                 if self.reserve > 0 {
+                     let free = self.reserve - fund.invested
+                     LabeledContent("準備金還剩") {
+@@ -281,6 +291,136 @@ extension Stocks {
+         }
+     }
+ 
++    /// Where one holding stands between buying more and selling, or the prices in words when it has only one of them.
++    struct NextSteps: View {
++        let position: Spread.Trading.Position
++        let config: Spread.Trading.Config
++        let cross: Spread.Cross?
++
++        var body: some View {
++            if let track = self.position.track(self.config) {
++                VStack(alignment: .leading, spacing: 6) {
++                    self.line(track)
++                    HStack(alignment: .top) {
++                        self.label(track.buy, color: .orange, alignment: .leading)
++                        Spacer(minLength: 8)
++                        self.label(track.sell, color: .red, alignment: .trailing)
++                    }
++                    ForEach(track.later, id: \.label) { Text("再來 " + $0.text) }
++                    if let cross = self.cross, cross.up, cross.k0 > 70 { Text(cross.text) }
++                }
++                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++            } else {
++                VStack(alignment: .leading, spacing: 4) {
++                    ForEach(self.position.nextSteps(self.config, cross: self.cross), id: \.self) { Text($0) }
++                }
++                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++            }
++        }
++
++        private func line(_ track: Spread.Trading.Position.Track) -> some View {
++            GeometryReader { proxy in
++                ZStack(alignment: .leading) {
++                    Capsule().fill(Color(uiColor: .systemFill)).frame(height: 6)
++                    HStack {
++                        Capsule().fill(Color.orange).frame(width: proxy.size.width * 0.12, height: 6)
++                        Spacer()
++                        Capsule().fill(Color.red).frame(width: proxy.size.width * 0.12, height: 6)
++                    }
++                    Circle().fill(Color.primary).frame(width: 14, height: 14).offset(x: (proxy.size.width - 14) * track.place)
++                }
++                .frame(maxHeight: .infinity)
++            }
++            .frame(height: 16)
++            .accessibilityHidden(true)
++        }
++
++        /// In colour within 2% of the price.
++        private func label(_ step: Spread.Trading.Position.Step, color: Color, alignment: HorizontalAlignment) -> some View {
++            VStack(alignment: alignment, spacing: 1) {
++                Text(step.label)
++                Text("\(Stocks.plain(step.price))・\(Format.percent(step.distance))")
++            }
++            .foregroundStyle(abs(step.distance ?? 100) <= 2 ? color : Color.secondary)
++            .accessibilityElement(children: .combine)
++        }
++    }
++
++    struct NearCrossView: View {
++        @ObservedObject var spread: Remote<Spread>
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List {
++                    let near = self.spread.answer?.nearCross ?? []
++                    Section {
++                        if near.isEmpty { Text("目前沒有").foregroundStyle(.secondary) }
++                        ForEach(near) { item in
++                            VStack(alignment: .leading, spacing: 3) {
++                                HStack {
++                                    Text(item.name).font(.headline)
++                                    Text(item.code).font(.footnote).foregroundStyle(.secondary)
++                                    Spacer()
++                                    if item.kdx?.auto == "remind" { Text("只提醒").font(.footnote).foregroundStyle(.secondary) }
++                                }
++                                if let cross = item.kdx { CrossText(cross: cross) }
++                            }
++                        }
++                    } footer: {
++                        Text("K 在 30 以下，而且離金叉價不到 5%。")
++                    }
++                }
++                .navigationTitle("快低檔金叉")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { Button("完成") { self.dismiss() } }
++            }
++        }
++    }
++
++    struct YearView: View {
++        let year: KD.Year
++        @AppStorage("Features.stocks.goal") private var goal = 0.0
++        @Environment(\.dismiss) private var dismiss
++
++        var body: some View {
++            NavigationStack {
++                List { self.section }
++                    .navigationTitle("\(self.year.year) 年已實現")
++                    .navigationBarTitleDisplayMode(.inline)
++                    .toolbar { Button("完成") { self.dismiss() } }
++            }
++        }
++
++        private var section: some View {
++            Section {
++                VStack(alignment: .leading, spacing: 4) {
++                    Text("已實現").font(.subheadline).foregroundStyle(.secondary)
++                    Text(Format.signed(year.pnl)).font(.system(size: 32, weight: .bold, design: .rounded).monospacedDigit())
++                        .foregroundStyle(Format.color(year.pnl))
++                    Text("賣出 \(year.n) 筆，賺 \(year.win) 筆").font(.footnote).foregroundStyle(.secondary)
++                }
++                .padding(.vertical, 4)
++                if self.goal > 0 {
++                    VStack(alignment: .leading, spacing: 6) {
++                        ProgressView(value: min(max(year.pnl / self.goal, 0), 1))
++                        Text("目標 \(Format.tenThousands(self.goal))，達成 \((year.pnl / self.goal).formatted(.percent.precision(.fractionLength(0))))")
++                            .font(.footnote).foregroundStyle(.secondary)
++                    }
++                }
++                if year.months.count > 1 {
++                    Chart(year.months) { month in
++                        BarMark(x: .value("月份", "\(Int(month.m.suffix(2)) ?? 0) 月"), y: .value("損益", month.pnl))
++                            .foregroundStyle(month.pnl >= 0 ? Color.red : Color.green)
++                    }
++                    .frame(height: 150)
++                }
++            } footer: {
++                Text("只算 KD 自動下單，已扣手續費和證交稅。")
++            }
++        }
++    }
++
+     struct SettingsView: View {
+         @ObservedObject var host: Host
+         @Environment(\.dismiss) private var dismiss
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 6601cc4e..76549146 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -11,7 +11,7 @@ extension Stocks {
+     enum Format {
+         /// Prices, counts and percentages always show; amounts can be hidden.
+         static let hiddenKey = "Features.stocks.hideAmounts"
+-        private static var isHidden: Bool { UserDefaults.standard.bool(forKey: Self.hiddenKey) }
++        static var isHidden: Bool { UserDefaults.standard.bool(forKey: Self.hiddenKey) }
+ 
+         static func number(_ value: Double?, digits: Int = 0) -> String {
+             value.map { $0.formatted(.number.precision(.fractionLength(0...digits))) } ?? "—"
+@@ -165,7 +165,7 @@ extension Stocks {
+                 Group {
+                     switch self.page {
+                     case .assets:  AssetsPage(holdings: self.host.portfolio, days: self.host.days)
+-                    case .kd:      KDPage(holdings: self.host.portfolio, spread: self.host.spread)
++                    case .kd:      KDPage(holdings: self.host.portfolio, spread: self.host.spread, score: self.host.score, auto: self.host.auto)
+                     case .market:  MarketPage(market: self.host.market)
+                     case .auto:    AutoPage(auto: self.host.auto)
+                     case .notices: NoticesPage(host: self.host, alerts: self.host.alerts)
+@@ -253,6 +253,7 @@ extension Stocks {
+                         ForEach(self.sorted(portfolio.rows)) { row in
+                             Button { self.selected = row } label: { HoldingRow(row: row).contentShape(Rectangle()) }
+                                 .buttonStyle(.plain)
++                                .listRowInsets(EdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 16))
+                         }
+                         Text(self.footer(portfolio)).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
+                     } header: {
+@@ -276,7 +277,7 @@ extension Stocks {
+                             } profit: {
+                                 Text("損益")
+                             }
+-                            .font(.caption)
++                            .font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                         }
+                         .padding(.horizontal).padding(.vertical, 8)
+                         // The header stays at the top; without a background the rows show through it.
+@@ -476,11 +477,11 @@ extension Stocks {
+         @ScaledMetric private var scale = 1.0
+ 
+         var body: some View {
+-            HStack(spacing: 8) {
++            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                 self.name().frame(maxWidth: .infinity, alignment: .leading)
+-                self.price().frame(width: 58 * self.scale, alignment: .trailing)
+-                self.average().frame(width: 56 * self.scale, alignment: .trailing)
+-                self.profit().frame(width: 84 * self.scale, alignment: .trailing)
++                self.price().frame(width: 54 * self.scale, alignment: .trailing)
++                self.average().frame(width: 54 * self.scale, alignment: .trailing)
++                self.profit().frame(width: 64 * self.scale, alignment: .trailing)
+             }
+             // Larger than this, four columns no longer fit next to each other.
+             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+@@ -490,28 +491,27 @@ extension Stocks {
+     struct HoldingRow: View {
+         let row: Portfolio.Row
+ 
++        /// The name has the first line to itself and the result, so it is not cut with large text either.
+         var body: some View {
+-            HoldingColumns {
+-                VStack(alignment: .leading, spacing: 1) {
+-                    HStack(spacing: 4) {
+-                        // Long ETF names take two lines, so they are not cut.
+-                        Text(self.row.name).font(.subheadline.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.8)
+-                        if self.row.isSerious {
+-                            Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange).accessibilityLabel("有較嚴重的警訊")
+-                        }
++            VStack(alignment: .leading, spacing: 2) {
++                HStack(alignment: .firstTextBaseline, spacing: 5) {
++                    Text(self.row.name).font(.subheadline.weight(.semibold))
++                    if self.row.isSerious {
++                        Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange).accessibilityLabel("有較嚴重的警訊")
+                     }
+-                    Text("\(self.row.code)・\(Format.money(self.row.shares)) 股").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
++                    Spacer(minLength: 8)
++                    Text(Format.signed(self.row.profit)).font(.subheadline.weight(.semibold)).foregroundStyle(Format.color(self.row.profit)).layoutPriority(1)
+                 }
+-            } price: {
+-                Text(Format.price(self.row.price)).font(.subheadline)
+-            } average: {
+-                Text(Format.price(self.row.avg)).font(.subheadline).foregroundStyle(.secondary)
+-            } profit: {
+-                VStack(alignment: .trailing, spacing: 1) {
+-                    Text(Format.signed(self.row.profit)).font(.subheadline.weight(.semibold))
+-                    Text(Format.ratio(self.row.profit, of: self.row.cost)).font(.caption)
++                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
++                HoldingColumns {
++                    Text(Format.isHidden ? self.row.code : "\(self.row.code)・\(Format.number(self.row.shares)) 股").font(.caption).foregroundStyle(.secondary)
++                } price: {
++                    Text(Format.price(self.row.price)).font(.subheadline)
++                } average: {
++                    Text(Format.price(self.row.avg)).font(.subheadline).foregroundStyle(.secondary)
++                } profit: {
++                    Text(Format.ratio(self.row.profit, of: self.row.cost)).font(.caption).foregroundStyle(Format.color(self.row.profit))
+                 }
+-                .foregroundStyle(Format.color(self.row.profit))
+             }
+             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+             .accessibilityElement(children: .combine)
+@@ -525,6 +525,19 @@ extension Stocks {
+         var body: some View {
+             NavigationStack {
+                 List {
++                    Section {
++                        VStack(alignment: .leading, spacing: 4) {
++                            Text(Format.price(self.row.price)).font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
++                            Text("\(Format.signed(self.row.profit))  \(Format.ratio(self.row.profit, of: self.row.cost))").font(.headline.monospacedDigit())
++                                .foregroundStyle(Format.color(self.row.profit))
++                            if self.row.px_src == "close", let day = self.row.px_date { Text("\(day) 收盤").font(.footnote).foregroundStyle(.secondary) }
++                        }
++                    }
++                    if let spread = Host.shared.spread.answer, let trading = spread.kdt, let position = trading.pos.first(where: { $0.code == self.row.code && $0.qty > 0 }) {
++                        Section("離 KD 下一步多遠") {
++                            NextSteps(position: position, config: trading.cfg, cross: spread.items.first { $0.code == position.code }?.kdx)
++                        }
++                    }
+                     if !self.row.alerts.isEmpty {
+                         Section("要留意") {
+                             ForEach(self.row.alerts, id: \.self) { Label($0, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+@@ -536,8 +549,6 @@ extension Stocks {
+                         LabeledContent("已領股息", value: Format.money(self.row.div))
+                     }
+                     Section("部位") {
+-                        LabeledContent("現價", value: Format.price(self.row.price))
+-                        if self.row.px_src == "close", let day = self.row.px_date { LabeledContent("報價日期", value: "\(day) 收盤") }
+                         LabeledContent("股數", value: Format.money(self.row.shares))
+                         LabeledContent("均價", value: Format.price(self.row.avg))
+                         LabeledContent("成本", value: Format.money(self.row.cost))
+@@ -545,9 +556,8 @@ extension Stocks {
+                         if let weight = self.row.weight { LabeledContent("占總市值", value: "\(weight.formatted())%") }
+                     }
+                     Section("走勢") {
+-                        LabeledContent("月線（20 日）", value: Format.price(self.row.ma20))
+-                        LabeledContent("季線（60 日）", value: Format.price(self.row.ma60))
+-                        LabeledContent("離季線", value: Format.percent(self.row.vs_ma60))
++                        self.average("月線（20 日）", self.row.ma20)
++                        self.average("季線（60 日）", self.row.ma60)
+                         LabeledContent("近 20 日漲跌", value: Format.percent(self.row.chg20))
+                     }
+                     if let yield = self.row.yv {
+@@ -564,6 +574,18 @@ extension Stocks {
+             }
+         }
+ 
++        /// The average, and how far the price is above or below it.
++        private func average(_ title: String, _ value: Double?) -> some View {
++            let distance = value.flatMap { average in average > 0 ? self.row.price.map { ($0 / average - 1) * 100 } : nil }
++            return LabeledContent(title) {
++                HStack(spacing: 8) {
++                    Text(Format.price(value))
++                    if let distance { Text(Format.percent(distance)).foregroundStyle(Format.color(distance)) }
++                }
++                .monospacedDigit()
++            }
++        }
++
+         private func result(_ title: String, _ value: Double?) -> some View {
+             LabeledContent(title) {
+                 Text("\(Format.signed(value))  \(Format.ratio(value, of: self.row.cost))").foregroundStyle(Format.color(value)).monospacedDigit()

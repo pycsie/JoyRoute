@@ -67,6 +67,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-resume.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-fall.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-tabs-home.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-kd-line.patch"
           /usr/libexec/PlistBuddy -c "Set :AllInOneBuild $AIO_BUILD" AltStore/Info.plist
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
@@ -196,8 +197,8 @@ jobs:
   # Opens every page in the simulator with made-up data. The pictures are in the log, as text.
   screens:
     # Publishing comes first when Macs are scarce.
-    needs: build
-    if: ${{ !cancelled() }}
+    # needs: build
+    # if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -271,6 +272,8 @@ jobs:
           sleep 45
           xcrun simctl keychain "$D" add-root-cert cert.pem
           xcrun simctl ui "$D" appearance dark
+          # The phone it is made for uses the largest ordinary text.
+          xcrun simctl ui "$D" content_size extra-extra-extra-large
           app=src/build/sim/Build/Products/Release-iphonesimulator/SideStore.app
           # SideStore reads its shared folder's name from the signature, which Xcode leaves out for the simulator.
           sed 's/$(APP_GROUP_IDENTIFIER)/com.SideStore.SideStore/' src/AltStore/AltStoreFree.entitlements > app.entitlements
@@ -282,6 +285,12 @@ jobs:
           (while sleep 1; do xcrun simctl spawn "$D" notifyutil -p com.apple.BiometricKit_Sim.pearl.match; done) > /dev/null 2>&1 &
           cd ours/sidestore/screens && xcodegen generate -q
           xcodebuild test -project Screens.xcodeproj -scheme Checks -destination "id=$D" > /tmp/test.log 2>&1 || echo "tests failed" > /tmp/failed
+          # The stock pages and the map once more with ordinary text.
+          mkdir -p /tmp/large && mv /tmp/screens/*.png /tmp/large/
+          xcrun simctl ui "$D" content_size large
+          xcodebuild test-without-building -project Screens.xcodeproj -scheme Checks -destination "id=$D" -only-testing:Checks/Checks/test1Home -only-testing:Checks/Checks/test2Stocks > /tmp/test2.log 2>&1 || echo "tests failed" > /tmp/failed
+          for f in /tmp/screens/*.png; do mv "$f" "/tmp/screens/std-$(basename "$f")"; done; mv /tmp/large/*.png /tmp/screens/
+          cat /tmp/test2.log >> /tmp/test.log
           grep -E "error:|Test Case|missing" /tmp/test.log | cut -c1-300 || true
           test -s /tmp/screens/01-home-covered.png || tail -40 /tmp/test.log
       - name: Show the pictures
