@@ -74,15 +74,35 @@ index 9a6f2e88..147b1249 100644
              Button { Task { await model.moveToTarget() } } label: {
                  Label("移到這裡", systemImage: "mappin.and.ellipse").frame(maxWidth: .infinity)
              }
+diff --git a/SideStore/Features/MoreScreen.swift b/SideStore/Features/MoreScreen.swift
+index 9a29571e..02b5e994 100644
+--- a/SideStore/Features/MoreScreen.swift
++++ b/SideStore/Features/MoreScreen.swift
+@@ -113,7 +113,7 @@ struct MoreScreen: View {
+                     Text(self.expiration.map { Signature.text($0) } ?? "簽章").font(.headline)
+                     if let expiration = self.expiration {
+                         Text(expiration.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) + " 到期")
+-                            .font(.subheadline).foregroundStyle(.secondary)
++                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.6)
+                     }
+                 }
+                 Spacer(minLength: 8)
 diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
-index 45e3182c..83ba348b 100644
+index 45e3182c..741e7661 100644
 --- a/SideStore/Features/Stocks/StockHomeData.swift
 +++ b/SideStore/Features/Stocks/StockHomeData.swift
-@@ -37,7 +37,7 @@ extension Stocks {
+@@ -33,11 +33,12 @@ extension Stocks {
+             for step in position.steps(trading.cfg) {
+                 guard let distance = step.distance, abs(distance) <= 2 || (distance > 0) == step.isBuy else { continue }
+                 let isReached = step.isBuy ? distance >= 0 : distance <= 0
+-                let gap = isReached ? "已到" : (step.isBuy ? "再跌 " : "再漲 ") + plain(abs(distance), digits: 1) + "% 到"
++                let action = step.isBuy ? "加碼" : "賣出"
++                let gap = isReached ? "已到\(action)價" : (step.isBuy ? "再跌 " : "再漲 ") + plain(abs(distance), digits: 1) + "% \(action)"
                  mine.append((isReached ? 0 : abs(distance), HomeItem(
                      kind: step.isBuy ? .buy : .sell,
-                     title: "\(position.name) \(gap)\(step.isBuy ? "加碼價" : "賣出價")",
+-                    title: "\(position.name) \(gap)\(step.isBuy ? "加碼價" : "賣出價")",
 -                    detail: "\(step.label) \(plain(step.price))，現價 \(plain(position.now ?? 0))"
++                    title: "\(position.name) \(gap)",
 +                    detail: "\(step.label) \(plain(step.price))"
                  )))
              }
@@ -502,7 +522,7 @@ index 3677e310..2b166530 100644
          @ObservedObject var host: Host
          @Environment(\.dismiss) private var dismiss
 diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
-index 6601cc4e..76549146 100644
+index 6601cc4e..1aa3f28e 100644
 --- a/SideStore/Features/Stocks/StocksScreen.swift
 +++ b/SideStore/Features/Stocks/StocksScreen.swift
 @@ -11,7 +11,7 @@ extension Stocks {
@@ -540,6 +560,24 @@ index 6601cc4e..76549146 100644
                          }
                          .padding(.horizontal).padding(.vertical, 8)
                          // The header stays at the top; without a background the rows show through it.
+@@ -448,7 +449,7 @@ extension Stocks {
+                 }
+                 Spacer(minLength: 0)
+                 let values = Sparkline.values(self.days, now: self.portfolio.marketValue)
+-                if values.count > 2 { Sparkline(values: values).frame(width: 110, height: 56) }
++                if values.count > 2 { Sparkline(values: values).frame(width: 90, height: 56) }
+                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+             }
+             .padding(16)
+@@ -463,7 +464,7 @@ extension Stocks {
+                 Text(title).foregroundStyle(.secondary)
+                 Text("\(Format.signed(value)) \(Format.ratio(value, of: self.portfolio.summary.invested))").foregroundStyle(Format.color(value))
+             }
+-            .font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
++            .font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+         }
+     }
+ 
 @@ -476,11 +477,11 @@ extension Stocks {
          @ScaledMetric private var scale = 1.0
  
