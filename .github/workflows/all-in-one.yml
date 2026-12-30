@@ -66,6 +66,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-one-tap.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-resume.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-fall.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-tabs-home.patch"
           /usr/libexec/PlistBuddy -c "Set :AllInOneBuild $AIO_BUILD" AltStore/Info.plist
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
@@ -85,6 +86,7 @@ jobs:
             src/SideStore/Features/Stocks/StockHostData.swift \
             src/SideStore/Features/Stocks/StockPagesData.swift \
             src/SideStore/Features/Stocks/StockEdits.swift \
+            src/SideStore/Features/Stocks/StockHomeData.swift \
             src/SideStore/Features/JoyRoute/SimulationWatch.swift \
             src/SideStore/AppUpdate/AppRelease.swift ours/sidestore/tests/main.swift
           ./policy-tests
@@ -190,3 +192,75 @@ jobs:
           cp src/SideStore.ipa AllInOne.ipa
           gh release create "aio-$AIO_BUILD" AllInOne.ipa --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --latest --title "隨身匣 $AIO_BUILD" --notes-file ours/sidestore/RELEASE_NOTES.md
+  # Opens every page in the simulator with made-up data. The pictures are in the log, as text.
+  screens:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ours
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SideStore/SideStore
+          ref: 452e5f97796e8feae1725e7b15f4b1b0923c8a08
+          submodules: recursive
+          path: src
+          persist-credentials: false
+      - name: Apply the patches
+        working-directory: src
+        run: |
+          for p in $(sed -n '/^  build:/,/^  screens:/p' "$GITHUB_WORKSPACE/ours/.github/workflows/all-in-one.yml" | grep -oE 'patches/SideStore[^"]*\.patch'); do
+            git apply "$GITHUB_WORKSPACE/ours/sidestore/$p"
+          done
+          git -C Dependencies/SideSign apply "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"
+          git -C Dependencies/SideSign apply "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign-client-info.patch"
+      - name: Select Xcode and a simulator
+        run: |
+          for v in 27.2 27.2.0 27.3 27.1 26.6 26.6.0; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then sudo xcode-select -s "/Applications/Xcode_$v.app"; break; fi
+          done
+          xcodebuild -version
+          xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          found = [(r.split('iOS-')[1], d['name'], d['udid']) for r, ds in json.load(sys.stdin)['devices'].items() if 'iOS-' in r for d in ds if d['name'].startswith('iPhone')]
+          newest = max(found, key=lambda f: [int(n) for n in f[0].split('-')])[0]
+          here = [f for f in found if f[0] == newest]
+          print(here, file=sys.stderr)
+          print(next((f for f in here if f[1].endswith('Pro')), here[0])[2])" > udid
+          xcrun simctl boot "$(cat udid)"
+      - run: brew install ldid xcodegen
+      - name: Build for the simulator
+        working-directory: src
+        run: |
+          set -o pipefail
+          xcodebuild build -project AltStore.xcodeproj -scheme SideStore -configuration Release -sdk iphonesimulator \
+            -destination "id=$(cat ../udid)" -derivedDataPath build/sim ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM= ORG_IDENTIFIER=com.SideStore > build.log 2>&1 || { grep -nE "error:|fatal:|failed" build.log | sort -u | head -60; tail -30 build.log; exit 1; }
+          find build/sim/Build/Products -maxdepth 2 -name "*.app"
+      - name: Tap through every page
+        run: |
+          mkdir -p /tmp/screens
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1" -addext "extendedKeyUsage=serverAuth"
+          python3 ours/sidestore/screens/host.py cert.pem key.pem > /tmp/host.log 2>&1 &
+          D=$(cat udid)
+          xcrun simctl bootstatus "$D"
+          xcrun simctl keychain "$D" add-root-cert cert.pem
+          xcrun simctl ui "$D" appearance dark
+          xcrun simctl install "$D" "$(find src/build/sim/Build/Products -maxdepth 2 -name SideStore.app | head -1)"
+          cd ours/sidestore/screens && xcodegen generate -q
+          xcodebuild test -project Screens.xcodeproj -scheme Checks -destination "id=$D" > /tmp/test.log 2>&1 || echo "tests failed" > /tmp/failed
+          grep -E "error:|Test Case|missing" /tmp/test.log | cut -c1-300 || true
+          test -s /tmp/screens/01-home-covered.png || tail -40 /tmp/test.log
+      - name: Show the pictures
+        if: always()
+        run: |
+          echo "requests while no stock page was open:"; grep QUIET /tmp/host.log || echo none
+          awk '{print $NF}' /tmp/host.log | sort | uniq -c || true
+          for f in /tmp/screens/*.png; do
+            sips -Z 1000 -s format jpeg -s formatOptions 55 "$f" --out "${f%.png}.jpg" > /dev/null
+            echo "PICTURE $(basename "${f%.png}")"; base64 -i "${f%.png}.jpg" | fold -w 4000; echo "END PICTURE"
+          done
+          ls ~/Library/Logs/DiagnosticReports/ | grep -i sidestore || true
+          test ! -e /tmp/failed

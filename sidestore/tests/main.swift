@@ -337,6 +337,46 @@ func testFalls() throws {
 }
 try testFalls()
 
+// MARK: 首頁
+
+func testHome() throws {
+    typealias S = Stocks
+    func spread(_ kdt: String, items: String = "[]") throws -> S.Spread {
+        try JSONDecoder().decode(S.Spread.self, from: Data("{\"items\":\(items),\"kdt\":\(kdt)}".utf8))
+    }
+    let items = S.homeItems(try spread("""
+    {"cfg":{"tp":4.0,"half_by":{"3":2.5},"avg_levels":[7,10,15]},"halt":"12/30","notes":[],
+     "orders":[{"name":"丁","code":"4","side":"buy","qty":10,"price":50.5}],
+     "pos":[{"code":"1","name":"甲","qty":100,"entry":100.0,"now":94.0,"rule":"kd_hold"},
+            {"code":"2","name":"乙","qty":100,"entry":100.0,"now":98.0,"rule":"kd_tp"},
+            {"code":"3","name":"丙","qty":100,"entry":100.0,"now":102.0,"rule":"kd_tp"},
+            {"code":"5","name":"戊","qty":100,"entry":100.0,"now":80.0,"rule":"kd_hold"},
+            {"code":"6","name":"賣光","qty":0,"entry":100.0,"now":93.0,"rule":"kd_hold"},
+            {"code":"7","name":"沒報價","qty":10,"entry":100.0,"rule":"kd_hold"}]}
+    """, items: """
+    [{"code":"8","name":"己","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":101,"p":100,"auto":"auto"}}]
+    """))
+    check("home: trouble and orders first", items.prefix(2).map(\.kind) == [.problem, .order] && items[1].title == "買 丁 委託中")
+    check("home: only prices within 2%, nearest first", items.dropFirst(2).map(\.title)
+        == ["戊 已到加碼價", "丙 再漲 0.5% 到賣出價", "甲 再跌 1.1% 到加碼價", "丙 再漲 2% 到賣出價", "己 快低檔金叉"])
+    check("home: the price is shown", items[4].detail == "第 1 次攤平 93，現價 94")
+    try check("home: nothing near", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#)).isEmpty)
+    check("home: no KD on the host", S.homeItems(try JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
+
+    let portfolio = try JSONDecoder().decode(S.Portfolio.self, from: Data(#"{"rows":[],"summary":{"value":2000,"invested":1000,"unreal_net":300,"n_no_px":0}}"#.utf8))
+    let days = try JSONDecoder().decode(S.AssetDays.self, from: Data("""
+    {"rows":[{"d":"2026-12-24","value":1,"profit":100,"profit_div":1,"cost":1000},{"d":"2026-12-25","value":1,"profit":250,"profit_div":1,"cost":900},
+             {"d":"2026-12-26","value":1,"profit":250,"profit_div":1,"cost":900},{"d":"2026-12-28","value":1,"profit":280,"profit_div":1,"cost":1000}]}
+    """.utf8)).rows
+    func change(_ time: String) -> S.DayChange? { S.change(portfolio, days, at: ISO8601DateFormatter().date(from: time + "+08:00")!) }
+    check("home: on Tuesday against Monday", change("2026-12-29T10:00:00") == .init(amount: 20, since: "12/28", hasTraded: false))
+    check("home: Monday after the close against Friday, not Saturday", change("2026-12-28T20:00:00") == .init(amount: 50, since: "12/25", hasTraded: true))
+    check("home: before nine it is still the day before", change("2026-12-29T08:30:00")?.since == "12/25" && change("2026-12-28T08:30:00")?.since == "12/24")
+    check("home: at the weekend, Friday against Thursday", change("2026-12-27T12:00:00")?.since == "12/24")
+    check("home: nothing to compare with", change("2026-12-24T12:00:00") == nil)
+}
+try testHome()
+
 // MARK: Location simulation
 
 func testSimulation() {

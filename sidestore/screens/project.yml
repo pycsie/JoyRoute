@@ -1,0 +1,20 @@
+# Taps through the finished app in the simulator, with a made-up host.
+name: Screens
+settings:
+  base: { GENERATE_INFOPLIST_FILE: YES, SWIFT_VERSION: "5.0", IPHONEOS_DEPLOYMENT_TARGET: "17.4" }
+targets:
+  Host:
+    type: application
+    platform: iOS
+    sources: [Host]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: local.screens.host } }
+  Checks:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Checks]
+    dependencies: [{ target: Host }]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: local.screens.checks } }
+schemes:
+  Checks:
+    build: { targets: { Host: all, Checks: [test] } }
+    test: { targets: [Checks] }

@@ -1,0 +1,1842 @@
+diff --git a/AltStore/TabBarController.swift b/AltStore/TabBarController.swift
+index 71119ba0..25304edb 100644
+--- a/AltStore/TabBarController.swift
++++ b/AltStore/TabBarController.swift
+@@ -39,7 +39,7 @@ final class TabBarController: UITabBarController
+     private var _viewDidAppear = false
+     
+     private var sourcesViewController: SourcesViewController!
+-    /// iPhone: every storyboard tab by identifier, shown in the tab bar or opened from the features list.
++    /// iPhone: every storyboard tab by identifier, opened from 更多.
+     var phoneTabs = [String: UINavigationController]()
+     private var badgeObservations = [NSKeyValueObservation]()
+     private var sidebarTabsByIdentifier = [String: AnyObject]()
+@@ -107,7 +107,7 @@ final class TabBarController: UITabBarController
+         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
+         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
+         
+-        self.installFeaturesTab(identifiers: Tab.allCases.map { $0.identifier })
++        self.installFeatureTabs(identifiers: Tab.allCases.map { $0.identifier })
+         
+         self.configureSidebarIfNeeded()
+     }
+@@ -772,16 +772,9 @@ private extension TabBarController
+         }
+         #endif
+         
+-        if let navigationController = self.phoneTabs[tab.identifier]
++        if self.phoneTabs[tab.identifier] != nil
+         {
+-            if let index = self.viewControllers?.firstIndex(of: navigationController)
+-            {
+-                self.selectedIndex = index
+-            }
+-            else if navigationController.presentingViewController == nil
+-            {
+-                self.present(navigationController, animated: true)
+-            }
++            self.presentPage(tab.identifier)
+             return
+         }
+         
+diff --git a/SideStore/AppUpdate/AppUpdater.swift b/SideStore/AppUpdate/AppUpdater.swift
+index 4a16d287..a9405355 100644
+--- a/SideStore/AppUpdate/AppUpdater.swift
++++ b/SideStore/AppUpdate/AppUpdater.swift
+@@ -10,6 +10,8 @@ import SwiftUI
+ 
+ @MainActor
+ final class AppUpdater: ObservableObject {
++    static let shared = AppUpdater()
++
+     enum Phase: Equatable {
+         case idle
+         case checking
+diff --git a/SideStore/Features/FeatureGuard.swift b/SideStore/Features/FeatureGuard.swift
+index dbf0f54d..9c595056 100644
+--- a/SideStore/Features/FeatureGuard.swift
++++ b/SideStore/Features/FeatureGuard.swift
+@@ -14,8 +14,10 @@ final class FeatureGuard {
+         case disabledAfterCrash
+     }
+ 
++    static let onScreenKey = "Features.onScreen"
++
+     private enum Key {
+-        static let onScreen = "Features.onScreen"
++        static let onScreen = FeatureGuard.onScreenKey
+         static let disabledByUser = "Features.disabledByUser"
+         static let disabledAfterCrash = "Features.disabledAfterCrash"
+     }
+diff --git a/SideStore/Features/FeatureTabs.swift b/SideStore/Features/FeatureTabs.swift
+new file mode 100644
+index 00000000..3a6237bb
+--- /dev/null
++++ b/SideStore/Features/FeatureTabs.swift
+@@ -0,0 +1,191 @@
++//
++//  FeatureTabs.swift
++//
++//  The five tabs on iPhone, and the guard around each feature.
++//
++
++@preconcurrency import UIKit
++import SwiftUI
++
++@MainActor
++final class FeatureListModel: ObservableObject {
++    /// Created once per launch, before any feature opens.
++    static let shared = FeatureListModel()
++
++    @Published private(set) var statuses: [PersonalFeature: FeatureGuard.Status] = [:]
++    let featureGuard = FeatureGuard()
++
++    private init() {
++        if let id = self.featureGuard.recoverFromLastLaunch() {
++            debugLog("[Features] The app ended while '\(id)' was on screen; it is now switched off.")
++        }
++        self.reload()
++        // SideStore ends the app itself after some settings; that is not a crash either.
++        atexit { UserDefaults.standard.removeObject(forKey: FeatureGuard.onScreenKey) }
++    }
++
++    func status(of feature: PersonalFeature) -> FeatureGuard.Status {
++        self.statuses[feature] ?? .enabled
++    }
++
++    func setEnabled(_ isEnabled: Bool, for feature: PersonalFeature) {
++        if feature == .joyroute, !isEnabled { JoyRoute.stopSimulating?() }
++        self.featureGuard.setEnabled(isEnabled, for: feature.id)
++        if feature == .stocks { Stocks.Host.shared.startPolling() }
++        self.reload()
++    }
++
++    private func reload() {
++        self.statuses = Dictionary(uniqueKeysWithValues: PersonalFeature.allCases.map { ($0, self.featureGuard.status(of: $0.id)) })
++    }
++}
++
++/// Shows one feature, and tells the guard while it is on screen.
++@available(iOS 17.0, *)
++struct FeatureView<Content: View>: View {
++    let feature: PersonalFeature
++    @ViewBuilder let content: () -> Content
++
++    @ObservedObject private var model = FeatureListModel.shared
++    @State private var isOnScreen = false
++    @State private var isLoaded = false
++
++    private var status: FeatureGuard.Status { self.model.status(of: self.feature) }
++
++    var body: some View {
++        Group {
++            if self.status != .enabled {
++                ContentUnavailableView {
++                    Label("\(self.feature.title)已停用", systemImage: "pause.circle")
++                } description: {
++                    Text(self.status == .disabledAfterCrash ? "上次在這一頁閃退，所以先停用，其他頁不受影響。資料都還在。" : "資料都還在，隨時可以再打開。")
++                } actions: {
++                    SwiftUI.Button("重新開啟") { self.model.setEnabled(true, for: self.feature) }.buttonStyle(.borderedProminent)
++                }
++            } else if self.isLoaded {
++                self.content()
++            } else {
++                Color.clear
++            }
++        }
++        .onAppear {
++            self.isOnScreen = true
++            // Before the feature's own code runs, so a crash while loading counts too.
++            self.enter()
++            self.isLoaded = true
++        }
++        .onDisappear {
++            self.isOnScreen = false
++            self.model.featureGuard.leave(self.feature.id)
++        }
++        .onChange(of: self.status) { self.enter() }
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
++            self.model.featureGuard.leave(self.feature.id)
++        }
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++            self.enter()
++        }
++    }
++
++    private func enter() {
++        // iOS ends apps in the background all the time; that is not a crash.
++        guard self.isOnScreen, self.status == .enabled, UIApplication.shared.applicationState != .background else { return }
++        self.model.featureGuard.enter(self.feature.id)
++    }
++}
++
++@available(iOS 17.0, *)
++enum FeatureTab: Int, CaseIterable {
++    case home, assets, kd, location, more
++
++    var title: String {
++        switch self {
++        case .home:     return "首頁"
++        case .assets:   return "資產"
++        case .kd:       return "KD"
++        case .location: return "定位"
++        case .more:     return "更多"
++        }
++    }
++
++    var icon: String {
++        switch self {
++        case .home:     return "house"
++        case .assets:   return "chart.pie"
++        case .kd:       return "chart.line.uptrend.xyaxis"
++        case .location: return "location"
++        case .more:     return "square.grid.2x2"
++        }
++    }
++
++    /// The content of a tab is only made when the tab is opened.
++    @MainActor
++    func makeView() -> AnyView {
++        switch self {
++        case .home:     return AnyView(FeatureView(feature: .home) { HomeScreen() })
++        case .assets:   return AnyView(FeatureView(feature: .stocks) { NavigationStack { Stocks.StocksScreen(page: .assets) } })
++        case .kd:       return AnyView(FeatureView(feature: .stocks) { NavigationStack { Stocks.StocksScreen(page: .kd) } })
++        case .location: return AnyView(FeatureView(feature: .joyroute) { JoyRoute.makeView() })
++        case .more:     return AnyView(MoreScreen())
++        }
++    }
++}
++
++/// Moves between tabs, and to the pages under 更多.
++@available(iOS 17.0, *)
++@MainActor
++final class FeatureRouter: ObservableObject {
++    static let shared = FeatureRouter()
++
++    enum Page: Hashable {
++        case stocks(Stocks.Page), features, sideStore
++    }
++
++    @Published var path: [Page] = []
++    fileprivate weak var tabBarController: TabBarController?
++
++    func open(_ tab: FeatureTab, path: [Page] = []) {
++        if tab == .more { self.path = path }
++        self.tabBarController?.selectedIndex = tab.rawValue
++    }
++
++    func openSideStore(_ identifier: String) {
++        self.tabBarController?.presentPage(identifier)
++    }
++}
++
++extension TabBarController {
++    /// SideStore's own pages open from 更多. iPad keeps SideStore's tabs as they are.
++    func installFeatureTabs(identifiers: [String]) {
++        guard UIDevice.current.userInterfaceIdiom == .phone, #available(iOS 17.0, *),
++              let pages = self.viewControllers as? [UINavigationController], pages.count == identifiers.count else { return }
++
++        for page in pages {
++            // Last, because SideStore shows its progress in the first one.
++            let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak page] _ in page?.dismiss(animated: true) })
++            let item = page.viewControllers.first?.navigationItem
++            item?.leftBarButtonItems = (item?.leftBarButtonItems ?? []) + [done]
++        }
++        self.phoneTabs = Dictionary(uniqueKeysWithValues: zip(identifiers, pages))
++
++        _ = FeatureListModel.shared
++        FeatureRouter.shared.tabBarController = self
++        self.setViewControllers(FeatureTab.allCases.map { tab in
++            let viewController = UIHostingController(rootView: tab.makeView())
++            viewController.tabBarItem = UITabBarItem(title: tab.title, image: UIImage(systemName: tab.icon), tag: tab.rawValue)
++            return viewController
++        }, animated: false)
++    }
++
++    /// Opens one of SideStore's pages, in place of another one that is open.
++    func presentPage(_ identifier: String) {
++        guard let page = self.phoneTabs[identifier], page.presentingViewController == nil else { return }
++        // Installing this app ends it. No feature may be on screen then, or it would count as a crash.
++        if #available(iOS 17.0, *) { FeatureRouter.shared.open(.more, path: [.sideStore]) }
++        if self.presentedViewController != nil {
++            self.dismiss(animated: true) { self.present(page, animated: true) }
++        } else {
++            self.present(page, animated: true)
++        }
++    }
++}
+diff --git a/SideStore/Features/FeaturesViewController.swift b/SideStore/Features/FeaturesViewController.swift
+deleted file mode 100644
+index 47d29fab..00000000
+--- a/SideStore/Features/FeaturesViewController.swift
++++ /dev/null
+@@ -1,301 +0,0 @@
+-//
+-//  FeaturesViewController.swift
+-//
+-//  The "功能" tab: a list of the personal features.
+-//
+-
+-@preconcurrency import UIKit
+-import SwiftUI
+-
+-@MainActor
+-final class FeatureListModel: ObservableObject {
+-    @Published private(set) var statuses: [PersonalFeature: FeatureGuard.Status] = [:]
+-    let featureGuard: FeatureGuard
+-
+-    init(featureGuard: FeatureGuard) {
+-        self.featureGuard = featureGuard
+-        self.reload()
+-    }
+-
+-    func status(of feature: PersonalFeature) -> FeatureGuard.Status {
+-        self.statuses[feature] ?? .enabled
+-    }
+-
+-    func setEnabled(_ isEnabled: Bool, for feature: PersonalFeature) {
+-        if feature == .joyroute, !isEnabled { JoyRoute.stopSimulating?() }
+-        self.featureGuard.setEnabled(isEnabled, for: feature.id)
+-        if feature == .stocks { Stocks.Host.shared.startPolling() }
+-        self.reload()
+-    }
+-
+-    private func reload() {
+-        self.statuses = Dictionary(uniqueKeysWithValues: PersonalFeature.allCases.map { ($0, self.featureGuard.status(of: $0.id)) })
+-    }
+-}
+-
+-struct FeatureListView: View {
+-    @ObservedObject var model: FeatureListModel
+-    @StateObject private var updater = AppUpdater()
+-    @State private var expiration: Date?
+-    @State private var isRefreshing = false
+-    @State private var refreshResult: AutoRefreshManager.ManualResult?
+-    let open: (PersonalFeature) -> Void
+-    let pages: [String]
+-    let openPage: (Int) -> Void
+-
+-    var body: some View {
+-        List {
+-            Section {
+-                ForEach(PersonalFeature.allCases) { feature in
+-                    self.row(feature)
+-                }
+-            }
+-            Section {
+-                if let expiration = self.expiration { self.expiry(expiration) }
+-                if self.isRefreshing {
+-                    HStack(spacing: 10) {
+-                        ProgressView()
+-                        Text("續簽中，請不要切到別的 App…").foregroundColor(.secondary)
+-                    }
+-                } else {
+-                    SwiftUI.Button("立即續簽") { Task { await self.refresh() } }
+-                }
+-                if let result = self.refreshResult {
+-                    Label(result.message, systemImage: result.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+-                        .foregroundColor(result.isSuccess ? .green : .orange)
+-                }
+-            } header: {
+-                Text("簽章")
+-            } footer: {
+-                Text("連著 Wi-Fi 打開 App 時，每天會自動續簽一次。在外面按「立即續簽」會短暫關閉行動數據，畫面跳到捷徑再回來是正常的。")
+-            }
+-            Section {
+-                ForEach(PersonalFeature.allCases) { feature in
+-                    Toggle(feature.title, isOn: Binding(
+-                        get: { self.model.status(of: feature) == .enabled },
+-                        set: { self.model.setEnabled($0, for: feature) }
+-                    ))
+-                }
+-            } header: {
+-                Text("啟用的功能")
+-            } footer: {
+-                Text("停用不會刪除資料。功能造成 App 閃退時會自動停用，可在這裡重新開啟。")
+-            }
+-            AppUpdateSection(updater: self.updater)
+-            Section {
+-                ForEach(Array(self.pages.enumerated()), id: \.offset) { index, title in
+-                    SwiftUI.Button(title) { self.openPage(index) }
+-                }
+-            } header: {
+-                Text("SideStore 其他頁面")
+-            }
+-        }
+-        .listStyle(.insetGrouped)
+-        .task { await self.updater.checkQuietly() }
+-        .task { await self.loadExpiration() }
+-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+-            Task { await self.loadExpiration() }
+-            Task { await self.updater.checkQuietly() }
+-        }
+-    }
+-
+-    private func refresh() async {
+-        self.isRefreshing = true
+-        self.refreshResult = nil
+-        self.refreshResult = await AutoRefreshManager.shared.refreshNow()
+-        self.isRefreshing = false
+-        await self.loadExpiration()
+-    }
+-
+-    private func loadExpiration() async {
+-        self.expiration = await AutoRefreshManager.shared.earliestExpiration()
+-    }
+-
+-    private func expiry(_ date: Date) -> some View {
+-        let days = date.timeIntervalSinceNow / 86400
+-        let time = date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
+-        let text = days <= 0 ? "簽章已到期，請接電腦重新安裝" : days < 1 ? "今天到期（\(time)）" : "剩 \(Int(days)) 天，\(time) 到期"
+-        return Label(text, systemImage: days < 2 ? "exclamationmark.triangle.fill" : "checkmark.seal")
+-            .font(.subheadline)
+-            .foregroundColor(days < 2 ? .orange : .secondary)
+-    }
+-
+-    private func row(_ feature: PersonalFeature) -> some View {
+-        let status = self.model.status(of: feature)
+-        return SwiftUI.Button {
+-            self.open(feature)
+-        } label: {
+-            HStack(spacing: 14) {
+-                Image(systemName: feature.icon)
+-                    .foregroundColor(.white)
+-                    .frame(width: 36, height: 36)
+-                    .background(status == .enabled ? feature.color : Color.gray)
+-                    .cornerRadius(8)
+-                    .accessibilityHidden(true)
+-                VStack(alignment: .leading, spacing: 2) {
+-                    Text(feature.title).font(.headline).foregroundColor(.primary)
+-                    Text(self.detail(feature, status: status))
+-                        .font(.subheadline)
+-                        .foregroundColor(status == .disabledAfterCrash ? .orange : .secondary)
+-                }
+-                Spacer()
+-                if status == .enabled {
+-                    Image(systemName: "chevron.right")
+-                        .font(.footnote.weight(.semibold))
+-                        .foregroundColor(.secondary)
+-                        .accessibilityHidden(true)
+-                }
+-            }
+-            .padding(.vertical, 4)
+-        }
+-        .disabled(status != .enabled)
+-    }
+-
+-    private func detail(_ feature: PersonalFeature, status: FeatureGuard.Status) -> String {
+-        switch status {
+-        case .enabled:            return feature.subtitle
+-        case .disabledByUser:     return "已停用"
+-        case .disabledAfterCrash: return "上次閃退，已自動停用"
+-        }
+-    }
+-}
+-
+-final class FeaturesViewController: UIHostingController<FeatureListView> {
+-    private let model: FeatureListModel
+-
+-    init(pages: [UINavigationController]) {
+-        let featureGuard = FeatureGuard()
+-        if let id = featureGuard.recoverFromLastLaunch() {
+-            debugLog("[Features] The app ended while '\(id)' was on screen; it is now switched off.")
+-        }
+-        let model = FeatureListModel(featureGuard: featureGuard)
+-        self.model = model
+-        super.init(rootView: FeatureListView(model: model, open: { _ in }, pages: [], openPage: { _ in }))
+-
+-        self.title = "功能"
+-        self.rootView = FeatureListView(
+-            model: model,
+-            open: { [weak self] feature in self?.open(feature) },
+-            pages: pages.map { $0.tabBarItem.title ?? $0.viewControllers.first?.title ?? "" },
+-            openPage: { [weak self] index in self?.present(pages[index], animated: true) }
+-        )
+-        for page in pages {
+-            let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak page] _ in page?.dismiss(animated: true) })
+-            let item = page.viewControllers.first?.navigationItem
+-            item?.leftBarButtonItems = [done] + (item?.leftBarButtonItems ?? [])
+-        }
+-    }
+-
+-    @MainActor required dynamic init?(coder aDecoder: NSCoder) {
+-        fatalError("init(coder:) has not been implemented")
+-    }
+-
+-    private func open(_ feature: PersonalFeature) {
+-        guard self.model.status(of: feature) == .enabled else { return }
+-        let viewController = FeatureContainerViewController(feature: feature, featureGuard: self.model.featureGuard)
+-        self.navigationController?.pushViewController(viewController, animated: true)
+-    }
+-}
+-
+-/// Holds one open feature, and tells the guard while it is on screen.
+-final class FeatureContainerViewController: UIViewController {
+-    private let feature: PersonalFeature
+-    private let featureGuard: FeatureGuard
+-    private var isOnScreen = false
+-
+-    init(feature: PersonalFeature, featureGuard: FeatureGuard) {
+-        self.feature = feature
+-        self.featureGuard = featureGuard
+-        super.init(nibName: nil, bundle: nil)
+-        self.title = feature.title
+-        self.navigationItem.largeTitleDisplayMode = .never
+-        self.hidesBottomBarWhenPushed = true
+-    }
+-
+-    required init?(coder: NSCoder) {
+-        fatalError("init(coder:) has not been implemented")
+-    }
+-
+-    override func viewDidLoad() {
+-        super.viewDidLoad()
+-        self.view.backgroundColor = .systemBackground
+-
+-        // Before the feature's own code runs, so a crash while loading counts too.
+-        self.featureGuard.enter(self.feature.id)
+-
+-        let center = NotificationCenter.default
+-        center.addObserver(self, selector: #selector(self.appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+-        center.addObserver(self, selector: #selector(self.appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+-
+-        let child = UIHostingController(rootView: self.feature.makeView())
+-        self.addChild(child)
+-        child.view.frame = self.view.bounds
+-        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+-        self.view.addSubview(child.view)
+-        child.didMove(toParent: self)
+-    }
+-
+-    override func viewWillAppear(_ animated: Bool) {
+-        super.viewWillAppear(animated)
+-        self.isOnScreen = true
+-        self.featureGuard.enter(self.feature.id)
+-    }
+-
+-    override func viewDidAppear(_ animated: Bool) {
+-        super.viewDidAppear(animated)
+-        self.setContentSwipeBack(enabled: false)
+-    }
+-
+-    override func viewWillDisappear(_ animated: Bool) {
+-        super.viewWillDisappear(animated)
+-        self.setContentSwipeBack(enabled: true)
+-    }
+-
+-    /// Since iOS 26 a swipe anywhere goes back, which gets in the way of a map or a joystick.
+-    /// Swiping from the edge still works.
+-    private func setContentSwipeBack(enabled: Bool) {
+-        if #available(iOS 26.0, *) {
+-            self.navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = enabled
+-        }
+-    }
+-
+-    override func viewDidDisappear(_ animated: Bool) {
+-        super.viewDidDisappear(animated)
+-        self.isOnScreen = false
+-        self.featureGuard.leave(self.feature.id)
+-    }
+-
+-    @objc private func appWillResignActive() {
+-        self.featureGuard.leave(self.feature.id)
+-    }
+-
+-    @objc private func appDidBecomeActive() {
+-        guard self.isOnScreen else { return }
+-        self.featureGuard.enter(self.feature.id)
+-    }
+-}
+-
+-extension TabBarController {
+-    /// "功能" takes the place of News. On iPhone, Sources and Browse move into its list as well,
+-    /// which leaves 功能, My Apps and Settings in the tab bar. iPad keeps the other tabs for its sidebar.
+-    func installFeaturesTab(identifiers: [String]) {
+-        guard var viewControllers = self.viewControllers, viewControllers.count == identifiers.count,
+-              let navigationControllers = viewControllers as? [UINavigationController] else { return }
+-
+-        let tabs = Dictionary(uniqueKeysWithValues: zip(identifiers, navigationControllers))
+-        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+-        let moved = isPhone ? ["news", "sources", "browse"] : ["news"]
+-
+-        let features = UINavigationController(rootViewController: FeaturesViewController(pages: moved.compactMap { tabs[$0] }))
+-        features.navigationBar.prefersLargeTitles = true
+-        features.tabBarItem = UITabBarItem(title: "功能", image: UIImage(systemName: "square.grid.2x2.fill"), tag: 0)
+-
+-        if isPhone {
+-            self.phoneTabs = tabs
+-            viewControllers = [features] + identifiers.filter { !moved.contains($0) }.compactMap { tabs[$0] }
+-        } else {
+-            viewControllers[0] = features
+-        }
+-        self.setViewControllers(viewControllers, animated: false)
+-    }
+-}
+diff --git a/SideStore/Features/HomeScreen.swift b/SideStore/Features/HomeScreen.swift
+new file mode 100644
+index 00000000..49220aa3
+--- /dev/null
++++ b/SideStore/Features/HomeScreen.swift
+@@ -0,0 +1,234 @@
++//
++//  HomeScreen.swift
++//
++//  The 首頁 tab: the value of all holdings, what needs a look today, and the state of the other features.
++//  Amounts stay covered until they are unlocked. Never loads the location feature itself.
++//
++
++import SwiftUI
++
++@available(iOS 17.0, *)
++struct HomeScreen: View {
++    private typealias Button = SwiftUI.Button
++    private typealias Format = Stocks.Format
++
++    @ObservedObject private var features = FeatureListModel.shared
++    @ObservedObject private var host = Stocks.Host.shared
++    @ObservedObject private var portfolio = Stocks.Host.shared.portfolio
++    @ObservedObject private var days = Stocks.Host.shared.days
++    @ObservedObject private var spread = Stocks.Host.shared.spread
++    @ObservedObject private var session = Stocks.Session.shared
++    @ObservedObject private var simulation = JoyRoute.Activity.shared
++    @ObservedObject private var updater = AppUpdater.shared
++    @AppStorage(Stocks.Format.hiddenKey) private var isHidden = false
++    @State private var expiration: Date?
++    @State private var lastPlace: SavedPlace?
++
++    private var isCovered: Bool { self.isHidden || !self.session.showsAmounts }
++
++    var body: some View {
++        NavigationStack {
++            List {
++                if self.features.status(of: .stocks) == .enabled {
++                    if self.host.address == nil {
++                        Section { self.row("連接你的主機", "server.rack", "貼上監控網站的網址，就能看資產和 KD") { FeatureRouter.shared.open(.assets) } }
++                    } else {
++                        self.valueSection
++                        self.todaySection
++                    }
++                }
++                if self.features.status(of: .joyroute) == .enabled { self.simulationSection }
++                if self.features.status(of: .stocks) == .enabled, let notice = self.host.notices.first { self.noticeSection(notice) }
++                self.appSection
++            }
++            .listSectionSpacing(.compact)
++            .navigationTitle("隨身匣")
++            .toolbar {
++                if self.host.address != nil {
++                    Stocks.HideButton(isHidden: self.isCovered) { self.toggleAmounts() }
++                }
++            }
++            .refreshable { await self.load() }
++        }
++        .task {
++            self.lastPlace = JoyRoute.lastPlace
++            self.expiration = await AutoRefreshManager.shared.earliestExpiration()
++        }
++        .task { await self.updater.checkQuietly() }
++        .task { await Stocks.keepFresh({ await self.load() }) { self.portfolio.answer?.isTrading == true ? 15 : 60 } }
++    }
++
++    private func load() async {
++        guard self.host.address != nil, self.features.status(of: .stocks) == .enabled else { return }
++        await self.portfolio.load()
++        await self.spread.load()
++        // Once a day after the close.
++        if self.days.date.map({ abs($0.timeIntervalSinceNow) > 600 }) ?? true { await self.days.load() }
++    }
++
++    private func toggleAmounts() {
++        guard self.isCovered else {
++            self.isHidden = true
++            return
++        }
++        Task {
++            await self.session.unlock()
++            if self.session.showsAmounts { self.isHidden = false }
++        }
++    }
++
++    // MARK: 台股
++
++    private var valueSection: some View {
++        Section {
++            Button {
++                if self.isCovered { self.toggleAmounts() } else { FeatureRouter.shared.open(.assets) }
++            } label: {
++                VStack(alignment: .leading, spacing: 4) {
++                    Text("總市值").font(.subheadline).foregroundStyle(.secondary)
++                    Text(self.isCovered ? "＊＊＊" : Format.money(self.portfolio.answer?.marketValue))
++                        .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
++                        .lineLimit(1).minimumScaleFactor(0.6)
++                    if self.isCovered {
++                        Label("點一下顯示金額", systemImage: "lock.fill").font(.subheadline).foregroundStyle(.secondary)
++                    } else if let change = self.change {
++                        HStack(spacing: 8) {
++                            Text(Format.signed(change.amount)).fontWeight(.semibold).foregroundStyle(Format.color(change.amount))
++                            Text("比 \(change.since) 收盤" + (change.hasTraded ? "，期間有買賣" : "")).foregroundStyle(.secondary)
++                        }
++                        .font(.subheadline.monospacedDigit())
++                    }
++                    let values = Stocks.Sparkline.values(self.days.answer?.rows ?? [], now: self.portfolio.answer?.marketValue)
++                    if values.count > 2 { Stocks.Sparkline(values: values).frame(height: 56).padding(.top, 6) }
++                }
++                .padding(.vertical, 4)
++                .frame(maxWidth: .infinity, alignment: .leading)
++                .contentShape(Rectangle())
++            }
++            .buttonStyle(.plain)
++            if self.portfolio.error != nil {
++                Label("連不到主機" + (self.portfolio.date.map { "，這是 \($0.formatted(.dateTime.month(.defaultDigits).day().hour().minute())) 的資料" } ?? ""), systemImage: "wifi.exclamationmark")
++                    .font(.footnote).foregroundStyle(.orange)
++            }
++        }
++    }
++
++    private var change: Stocks.DayChange? {
++        guard let portfolio = self.portfolio.answer, let date = self.portfolio.date else { return nil }
++        return Stocks.change(portfolio, self.days.answer?.rows ?? [], at: date)
++    }
++
++    @ViewBuilder private var todaySection: some View {
++        if let spread = self.spread.answer {
++            let items = Stocks.homeItems(spread)
++            Section("今天要看的") {
++                if items.isEmpty { Text("沒有接近買賣價的股票").foregroundStyle(.secondary) }
++                ForEach(items.prefix(4)) { item in
++                    self.row(item.title, self.icon(item.kind), item.detail, color: self.color(item.kind)) { FeatureRouter.shared.open(.kd) }
++                }
++                if items.count > 4 {
++                    Button("還有 \(items.count - 4) 項，到 KD 頁看") { FeatureRouter.shared.open(.kd) }.font(.subheadline)
++                }
++            }
++        }
++    }
++
++    private func icon(_ kind: Stocks.HomeItem.Kind) -> String {
++        switch kind {
++        case .problem: return "exclamationmark.octagon.fill"
++        case .order:   return "clock"
++        case .buy:     return "arrow.down.right"
++        case .sell:    return "arrow.up.right"
++        case .cross:   return "chart.line.uptrend.xyaxis"
++        }
++    }
++
++    private func color(_ kind: Stocks.HomeItem.Kind) -> Color {
++        switch kind {
++        case .problem: return .red
++        case .order:   return .gray
++        case .buy:     return .orange
++        case .sell:    return .pink
++        case .cross:   return .blue
++        }
++    }
++
++    /// A notice can hold amounts too.
++    private func noticeSection(_ notice: Stocks.Notice) -> some View {
++        Section {
++            Button { FeatureRouter.shared.open(.more, path: [.stocks(.notices)]) } label: {
++                VStack(alignment: .leading, spacing: 4) {
++                    HStack {
++                        Text("最新通知")
++                        Spacer()
++                        Text(notice.at)
++                    }
++                    .font(.footnote).foregroundStyle(.secondary)
++                    Text(self.isCovered ? "顯示金額後才看得到內容" : notice.text).font(.subheadline).lineLimit(3)
++                        .foregroundStyle(self.isCovered ? .secondary : .primary)
++                }
++                .contentShape(Rectangle())
++            }
++            .buttonStyle(.plain)
++        }
++    }
++
++    // MARK: Other features
++
++    private var simulationSection: some View {
++        Section {
++            self.row("模擬定位", "location.fill", self.simulation.isSimulating ? "模擬中，用完記得停止" : "目前是真實位置",
++                     color: self.simulation.isSimulating ? .orange : .teal) { FeatureRouter.shared.open(.location) }
++            if !self.simulation.isSimulating, let place = self.lastPlace {
++                Button {
++                    self.simulation.place = place
++                    FeatureRouter.shared.open(.location)
++                } label: {
++                    Label("上次的地點：\(place.name)", systemImage: "clock.arrow.circlepath").font(.subheadline).lineLimit(1)
++                }
++            }
++        }
++    }
++
++    private var appSection: some View {
++        Section {
++            Button { FeatureRouter.shared.open(.more) } label: {
++                HStack {
++                    if let expiration = self.expiration {
++                        Label(Signature.text(expiration), systemImage: Signature.isUrgent(expiration) ? "exclamationmark.triangle.fill" : "checkmark.seal")
++                            .foregroundStyle(Signature.isUrgent(expiration) ? Color.orange : Color.secondary)
++                    }
++                    Spacer()
++                    if case .available(let release) = self.updater.phase {
++                        Text("有新版本 \(release.build)").foregroundStyle(Color.accentColor)
++                    } else {
++                        Text("版本 \(AppUpdater.currentBuild)").foregroundStyle(.secondary)
++                    }
++                }
++                .font(.subheadline)
++                .contentShape(Rectangle())
++            }
++            .buttonStyle(.plain)
++        }
++    }
++
++    private func row(_ title: String, _ icon: String, _ detail: String, color: Color = .blue, action: @escaping () -> Void) -> some View {
++        Button(action: action) {
++            HStack(spacing: 12) {
++                Image(systemName: icon)
++                    .foregroundStyle(color)
++                    .frame(width: 34, height: 34)
++                    .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
++                    .accessibilityHidden(true)
++                VStack(alignment: .leading, spacing: 2) {
++                    Text(title).font(.subheadline.weight(.semibold))
++                    Text(detail).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
++                }
++                Spacer(minLength: 8)
++                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
++            }
++            .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++    }
++}
+diff --git a/SideStore/Features/JoyRoute/JoyRoute.swift b/SideStore/Features/JoyRoute/JoyRoute.swift
+index 4473dba1..22e55f0d 100644
+--- a/SideStore/Features/JoyRoute/JoyRoute.swift
++++ b/SideStore/Features/JoyRoute/JoyRoute.swift
+@@ -11,11 +11,28 @@ enum JoyRoute {
+     /// SideStore has a `Button` of its own.
+     typealias Button = SwiftUI.Button
+ 
+-    /// Set while a simulated location is active, also after the page was closed.
+-    @MainActor static var isSimulating = false
++    /// Can be read without loading the feature.
++    @MainActor
++    final class Activity: ObservableObject {
++        static let shared = Activity()
++        @Published fileprivate(set) var isSimulating = false
++        /// A place chosen on 首頁, for the map to show when it opens.
++        var place: SavedPlace?
++    }
++
++    /// True while a simulated location is active, also after the page was closed.
++    @MainActor static var isSimulating: Bool {
++        get { Activity.shared.isSimulating }
++        set { if Activity.shared.isSimulating != newValue { Activity.shared.isSimulating = newValue } }
++    }
+     /// Ends the simulation. Nil until the feature was opened.
+     @MainActor static var stopSimulating: (() -> Void)?
+ 
++    static var lastPlace: SavedPlace? {
++        guard #available(iOS 17.4, *) else { return nil }
++        return (try? Storage.loadRecentPlaces())?.first
++    }
++
+     @MainActor
+     static func makeView() -> AnyView {
+         if #available(iOS 17.4, *) {
+diff --git a/SideStore/Features/JoyRoute/MapScreen.swift b/SideStore/Features/JoyRoute/MapScreen.swift
+index 957dff50..52748ccd 100644
+--- a/SideStore/Features/JoyRoute/MapScreen.swift
++++ b/SideStore/Features/JoyRoute/MapScreen.swift
+@@ -30,6 +30,14 @@ extension JoyRoute {
+             } message: {
+                 Text(model.alert ?? "")
+             }
++            .onAppear {
++                guard let place = Activity.shared.place else { return }
++                Activity.shared.place = nil
++                model.panel = .point
++                model.target = place.coordinate
++                follow = false
++                move(to: place.coordinate)
++            }
+             .onChange(of: model.status.lat) { recenter() }
+             .onChange(of: model.status.lon) { recenter() }
+             .onChange(of: model.focusRequest) {
+diff --git a/SideStore/Features/MoreScreen.swift b/SideStore/Features/MoreScreen.swift
+new file mode 100644
+index 00000000..9a29571e
+--- /dev/null
++++ b/SideStore/Features/MoreScreen.swift
+@@ -0,0 +1,160 @@
++//
++//  MoreScreen.swift
++//
++//  The 更多 tab: signature, updates, the other stock pages and SideStore's own pages.
++//  Outside the feature guard, so it always opens.
++//
++
++import SwiftUI
++
++enum Signature {
++    static func text(_ expiration: Date, now: Date = Date()) -> String {
++        let days = expiration.timeIntervalSince(now) / 86400
++        return days <= 0 ? "簽章已到期" : days < 1 ? "簽章今天到期" : "簽章剩 \(Int(days)) 天"
++    }
++
++    static func isUrgent(_ expiration: Date, now: Date = Date()) -> Bool {
++        expiration.timeIntervalSince(now) < 2 * 86400
++    }
++}
++
++@available(iOS 17.0, *)
++struct MoreScreen: View {
++    private typealias Button = SwiftUI.Button
++
++    @ObservedObject private var router = FeatureRouter.shared
++    @ObservedObject private var model = FeatureListModel.shared
++    @ObservedObject private var updater = AppUpdater.shared
++    @ObservedObject private var market = Stocks.Host.shared.market
++    @ObservedObject private var system = Stocks.Host.shared.system
++    @State private var expiration: Date?
++    @State private var isRefreshing = false
++    @State private var refreshResult: AutoRefreshManager.ManualResult?
++
++    private static let sideStorePages = [
++        ("myApps", "My Apps（已安裝的 App）"), ("settings", "SideStore 設定"),
++        ("sources", "Sources"), ("browse", "Browse"), ("news", "News"),
++    ]
++
++    var body: some View {
++        NavigationStack(path: self.$router.path) {
++            List {
++                self.signatureSection
++                AppUpdateSection(updater: self.updater)
++                Section("台股") {
++                    self.link("大盤風向", "arrow.up.right.circle", .stocks(.market), value: self.market.answer.map { Stocks.MarketPage.title($0.regime.state) })
++                    self.link("定期定額", "calendar", .stocks(.auto))
++                    self.link("通知與到價提醒", "bell", .stocks(.notices))
++                    self.link("主機狀態", "server.rack", .stocks(.system), value: self.system.answer.map { $0.health.ok ? "正常" : "有異常" })
++                    self.link("台股設定", "gearshape", .stocks(.settings))
++                }
++                Section("App") {
++                    self.link("功能開關", "switch.2", .features)
++                    self.link("SideStore 頁面", "shippingbox", .sideStore)
++                }
++            }
++            .navigationTitle("更多")
++            .navigationDestination(for: FeatureRouter.Page.self) { self.destination($0) }
++        }
++        .task { await self.updater.checkQuietly() }
++        .task { await self.loadExpiration() }
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++            Task { await self.loadExpiration() }
++            Task { await self.updater.checkQuietly() }
++        }
++    }
++
++    private func link(_ title: String, _ icon: String, _ page: FeatureRouter.Page, value: String? = nil) -> some View {
++        NavigationLink(value: page) {
++            LabeledContent {
++                if let value { Text(value) }
++            } label: {
++                Label(title, systemImage: icon)
++            }
++        }
++    }
++
++    @ViewBuilder private func destination(_ page: FeatureRouter.Page) -> some View {
++        switch page {
++        case .stocks(let page):
++            FeatureView(feature: .stocks) { Stocks.StocksScreen(page: page) }
++                .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
++        case .features:
++            List {
++                Section {
++                    ForEach([PersonalFeature.joyroute, .stocks]) { feature in
++                        Toggle(feature.title, isOn: Binding(
++                            get: { self.model.status(of: feature) == .enabled },
++                            set: { self.model.setEnabled($0, for: feature) }
++                        ))
++                    }
++                } footer: {
++                    Text("停用不會刪除資料。功能造成 App 閃退時會自動停用，可在這裡或那一頁重新開啟。")
++                }
++            }
++            .navigationTitle("功能開關").navigationBarTitleDisplayMode(.inline)
++        case .sideStore:
++            List {
++                ForEach(Self.sideStorePages, id: \.0) { page in
++                    Button(page.1) { self.router.openSideStore(page.0) }
++                }
++            }
++            .navigationTitle("SideStore 頁面").navigationBarTitleDisplayMode(.inline)
++        }
++    }
++
++    // MARK: Signature
++
++    private var signatureSection: some View {
++        Section {
++            HStack(spacing: 14) {
++                if let expiration = self.expiration { self.ring(expiration) }
++                VStack(alignment: .leading, spacing: 2) {
++                    Text(self.expiration.map { Signature.text($0) } ?? "簽章").font(.headline)
++                    if let expiration = self.expiration {
++                        Text(expiration.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) + " 到期")
++                            .font(.subheadline).foregroundStyle(.secondary)
++                    }
++                }
++                Spacer(minLength: 8)
++                if !self.isRefreshing {
++                    Button("立即續簽") { Task { await self.refresh() } }.buttonStyle(.borderedProminent)
++                }
++            }
++            .padding(.vertical, 4)
++            if self.isRefreshing {
++                HStack(spacing: 10) {
++                    ProgressView()
++                    Text("續簽中，請不要切到別的 App…").foregroundStyle(.secondary)
++                }
++            }
++            if let result = self.refreshResult {
++                Label(result.message, systemImage: result.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
++                    .foregroundStyle(result.isSuccess ? Color.green : Color.orange)
++            }
++        } footer: {
++            Text("連著 Wi-Fi 打開 App 時，每天會自動續簽一次。在外面按「立即續簽」會短暫關閉行動數據，畫面跳到捷徑再回來是正常的。")
++        }
++    }
++
++    /// A free signature lasts seven days.
++    private func ring(_ expiration: Date) -> some View {
++        let days = max(expiration.timeIntervalSinceNow / 86400, 0)
++        return Gauge(value: min(days, 7), in: 0...7) { EmptyView() } currentValueLabel: { Text("\(Int(days))") }
++            .gaugeStyle(.accessoryCircularCapacity)
++            .tint(Signature.isUrgent(expiration) ? .orange : .green)
++            .accessibilityHidden(true)
++    }
++
++    private func refresh() async {
++        self.isRefreshing = true
++        self.refreshResult = nil
++        self.refreshResult = await AutoRefreshManager.shared.refreshNow()
++        self.isRefreshing = false
++        await self.loadExpiration()
++    }
++
++    private func loadExpiration() async {
++        self.expiration = await AutoRefreshManager.shared.earliestExpiration()
++    }
++}
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index a86c89aa..fe8b41ec 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -1,12 +1,13 @@
+ //
+ //  PersonalFeature.swift
+ //
+-//  The list of personal features. `makeView` only runs when a feature is opened.
++//  The personal features that can fail, and be switched off, on their own.
+ //
+ 
+-import SwiftUI
++import Foundation
+ 
+ enum PersonalFeature: String, CaseIterable, Identifiable {
++    case home
+     case joyroute
+     case stocks
+ 
+@@ -14,39 +15,9 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+ 
+     var title: String {
+         switch self {
++        case .home:     return "首頁"
+         case .joyroute: return "模擬定位"
+         case .stocks:   return "台股"
+         }
+     }
+-
+-    var subtitle: String {
+-        switch self {
+-        case .joyroute: return "定點、搖桿與路線"
+-        case .stocks:   return "資產、KD、風向與定投"
+-        }
+-    }
+-
+-    var icon: String {
+-        switch self {
+-        case .joyroute: return "location.fill"
+-        case .stocks:   return "chart.line.uptrend.xyaxis"
+-        }
+-    }
+-
+-    var color: Color {
+-        switch self {
+-        case .joyroute: return .teal
+-        case .stocks:   return .red
+-        }
+-    }
+-
+-    @MainActor
+-    func makeView() -> AnyView {
+-        switch self {
+-        case .joyroute:
+-            return JoyRoute.makeView()
+-        case .stocks:
+-            return Stocks.makeView()
+-        }
+-    }
+ }
+diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
+new file mode 100644
+index 00000000..26efb4dd
+--- /dev/null
++++ b/SideStore/Features/Stocks/StockHomeData.swift
+@@ -0,0 +1,76 @@
++//
++//  StockHomeData.swift
++//
++//  What 首頁 shows, worked out from what the host already sends. Foundation only, so it can be tested without the app.
++//
++
++import Foundation
++
++extension Stocks {
++    struct HomeItem: Identifiable, Equatable {
++        enum Kind { case problem, order, buy, sell, cross }
++        let kind: Kind
++        let title: String
++        let detail: String
++        var id: String { self.title + self.detail }
++    }
++
++    /// What may happen soon: trouble and open orders first, then holdings within 2% of a price where
++    /// the host acts, nearest first, then stocks near a golden cross.
++    static func homeItems(_ spread: Spread) -> [HomeItem] {
++        guard let trading = spread.kdt else { return [] }
++        var items = [HomeItem]()
++        if let halt = trading.halt, !halt.isEmpty {
++            items.append(HomeItem(kind: .problem, title: "KD 下單出錯停止", detail: "\(halt)，請到網站確認"))
++        }
++        for order in trading.orders {
++            items.append(HomeItem(kind: .order, title: "\(order.side == "buy" ? "買" : "賣") \(order.name) 委託中", detail: "委託價 \(plain(order.price))"))
++        }
++
++        var near = [(distance: Double, item: HomeItem)]()
++        for position in trading.pos where position.qty > 0 {
++            for step in position.steps(trading.cfg) {
++                guard let distance = step.distance, abs(distance) <= 2 || (distance > 0) == step.isBuy else { continue }
++                let isReached = step.isBuy ? distance >= 0 : distance <= 0
++                let gap = isReached ? "已到" : (step.isBuy ? "再跌 " : "再漲 ") + plain(abs(distance), digits: 1) + "% 到"
++                near.append((isReached ? 0 : abs(distance), HomeItem(
++                    kind: step.isBuy ? .buy : .sell,
++                    title: "\(position.name) \(gap)\(step.isBuy ? "加碼價" : "賣出價")",
++                    detail: "\(step.label) \(plain(step.price))，現價 \(plain(position.now ?? 0))"
++                )))
++            }
++            if let cross = spread.items.first(where: { $0.code == position.code })?.kdx, cross.up, cross.k0 > 70,
++               let distance = cross.distance, abs(distance) <= 2 {
++                near.append((abs(distance), HomeItem(kind: .sell, title: "\(position.name) 接近死叉價", detail: cross.text)))
++            }
++        }
++        items += near.sorted { $0.distance < $1.distance }.map(\.item)
++        items += spread.nearCross.map { HomeItem(kind: .cross, title: "\($0.name) 快低檔金叉", detail: $0.kdx?.text ?? "") }
++        return items
++    }
++
++    struct DayChange: Equatable {
++        let amount: Double
++        /// The close it is compared with, such as 12/29.
++        let since: String
++        /// Something was bought or sold since, so the amount is only close.
++        let hasTraded: Bool
++    }
++
++    /// The profit since the last close before the day that the prices belong to.
++    /// Profit instead of value, because buying more is not a gain.
++    static func change(_ portfolio: Portfolio, _ days: [AssetDays.Day], at now: Date) -> DayChange? {
++        guard let profit = portfolio.profit else { return nil }
++        var calendar = Calendar(identifier: .gregorian)
++        calendar.timeZone = TimeZone(identifier: "Asia/Taipei")!
++        func isWeekday(_ date: Date) -> Bool { (2...6).contains(calendar.component(.weekday, from: date)) }
++        // Before nine the prices are still from the day before.
++        var day = calendar.date(byAdding: .hour, value: -9, to: now)!
++        while !isWeekday(day) { day = calendar.date(byAdding: .day, value: -1, to: day)! }
++        let start = calendar.startOfDay(for: day)
++        guard let last = days.last(where: { $0.date < start && isWeekday($0.date) }) else { return nil }
++        let parts = calendar.dateComponents([.month, .day], from: last.date)
++        return DayChange(amount: profit - last.profit, since: "\(parts.month!)/\(parts.day!)",
++                         hasTraded: portfolio.summary.invested.map { abs($0 - last.cost) >= 1 } ?? false)
++    }
++}
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+index 0622c358..28831da4 100644
+--- a/SideStore/Features/Stocks/StockHost.swift
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -12,12 +12,6 @@ extension Stocks {
+     /// SideStore has a `Button` of its own.
+     typealias Button = SwiftUI.Button
+ 
+-    @MainActor
+-    static func makeView() -> AnyView {
+-        if #available(iOS 17.0, *) { return AnyView(StocksScreen()) }
+-        return AnyView(Text("台股需要 iOS 17 以上。").padding())
+-    }
+-
+     enum HostError: LocalizedError {
+         case noAddress, token, notSupported, status(Int), unreadable, refused(String), unknownResult
+ 
+@@ -43,6 +37,10 @@ extension Stocks {
+         ]
+ 
+         static func load() -> Address? {
++            #if targetEnvironment(simulator)
++            // The screens are checked in the simulator with a made-up host.
++            if let text = ProcessInfo.processInfo.environment["STOCKS_ADDRESS"] { return Address(text) }
++            #endif
+             var query = self.query
+             query[kSecReturnData as String] = true
+             var result: CFTypeRef?
+diff --git a/SideStore/Features/Stocks/StockPagesData.swift b/SideStore/Features/Stocks/StockPagesData.swift
+index a3a761f2..52c98ad6 100644
+--- a/SideStore/Features/Stocks/StockPagesData.swift
++++ b/SideStore/Features/Stocks/StockPagesData.swift
+@@ -131,16 +131,27 @@ extension Stocks {
+                 let pnl_net: Double?
+                 var id: String { self.code }
+ 
++                struct Step: Equatable {
++                    let label: String
++                    let price: Double
++                    /// From today's price, in percent.
++                    let distance: Double?
++                    let isBuy: Bool
++
++                    var text: String {
++                        guard let distance = self.distance else { return "\(self.label) \(plain(self.price))" }
++                        return "\(self.label) \(plain(self.price))（\(distance >= 0 ? "+" : "")\(plain(distance, digits: 1))%）"
++                    }
++                }
++
+                 /// The prices at which the host acts next, as on its own page.
+-                func nextSteps(_ config: Config, cross: Cross?) -> [String] {
++                func steps(_ config: Config) -> [Step] {
+                     guard self.qty > 0 else { return [] }
+                     let dividend = (self.div_cash ?? 0) / self.qty
+-                    func step(_ label: String, _ level: Double) -> String {
+-                        guard let now = self.now, now > 0 else { return "\(label) \(plain(level))" }
+-                        let distance = (level / now - 1) * 100
+-                        return "\(label) \(plain(level))（\(distance >= 0 ? "+" : "")\(plain(distance, digits: 1))%）"
++                    func step(_ label: String, _ level: Double, isBuy: Bool = false) -> Step {
++                        Step(label: label, price: level, distance: self.now.flatMap { $0 > 0 ? (level / $0 - 1) * 100 : nil }, isBuy: isBuy)
+                     }
+-                    var steps = [String]()
++                    var steps = [Step]()
+                     if self.rule == "kd_tp", let target = config.tp, target > 0 {
+                         steps.append(step("停利", self.entry * (1 + target / 100) - dividend))
+                     }
+@@ -151,11 +162,17 @@ extension Stocks {
+                     let levels = config.avg_levels ?? []
+                     let used = self.avg_n ?? (self.avg_done == true ? 1 : 0)
+                     if used < levels.count {
+-                        steps.append(step("第 \(used + 1) 次攤平", (self.entry0 ?? self.entry) * (1 - levels[used] / 100) - dividend))
++                        steps.append(step("第 \(used + 1) 次攤平", (self.entry0 ?? self.entry) * (1 - levels[used] / 100) - dividend, isBuy: true))
+                     }
+-                    if let cross, cross.up, cross.k0 > 70 { steps.append(cross.text) }
+                     return steps
+                 }
++
++                func nextSteps(_ config: Config, cross: Cross?) -> [String] {
++                    guard self.qty > 0 else { return [] }
++                    var texts = self.steps(config).map(\.text)
++                    if let cross, cross.up, cross.k0 > 70 { texts.append(cross.text) }
++                    return texts
++                }
+             }
+             struct Order: Decodable {
+                 let name: String
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index ada6b08c..3677e310 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -294,61 +294,56 @@ extension Stocks {
+         @State private var pending: Pending?
+ 
+         var body: some View {
+-            NavigationStack {
+-                Form {
+-                    Section {
+-                        SecureField("https://…?token=…", text: self.$text)
+-                            .textContentType(.none).autocorrectionDisabled().textInputAutocapitalization(.never)
+-                        PasteButton(payloadType: String.self) { items in
+-                            Task { @MainActor in self.text = items.first ?? "" }
+-                        }
+-                        Button("儲存網址") { self.save() }.disabled(self.text.isEmpty)
+-                        if let problem = self.problem { Text(problem).foregroundStyle(.orange) }
+-                    } header: {
+-                        Text(self.host.address == nil ? "主機網址" : "更換主機網址")
+-                    } footer: {
+-                        Text("貼上完整網址，包含 token。主機重新啟動後網址可能會變，到時再貼一次。網址只存在這支手機的鑰匙圈。")
+-                    }
+-                    if let address = self.host.address {
+-                        Section {
+-                            LabeledContent("目前主機", value: address.base.replacingOccurrences(of: "https://", with: ""))
+-                            Button("移除主機", role: .destructive) { self.isRemoving = true }
+-                        }
+-                    }
+-                    if self.host.address != nil, let current = self.host.portfolio.answer?.fee_disc {
+-                        Section {
+-                            LabeledContent("手續費折數（目前 \(Format.number(current, digits: 2))）") {
+-                                NumberField(self.$fee)
+-                            }
+-                            Button("儲存折數") { self.saveFee(from: current) }.disabled(self.fee == nil || self.fee == current)
+-                        } footer: {
+-                            Text("1 是不打折，0.6 是六折。只影響損益的計算，不影響下單。")
+-                        }
++            Form {
++                Section {
++                    SecureField("https://…?token=…", text: self.$text)
++                        .textContentType(.none).autocorrectionDisabled().textInputAutocapitalization(.never)
++                    PasteButton(payloadType: String.self) { items in
++                        Task { @MainActor in self.text = items.first ?? "" }
+                     }
++                    Button("儲存網址") { self.save() }.disabled(self.text.isEmpty)
++                    if let problem = self.problem { Text(problem).foregroundStyle(.orange) }
++                } header: {
++                    Text(self.host.address == nil ? "主機網址" : "更換主機網址")
++                } footer: {
++                    Text("貼上完整網址，包含 token。主機重新啟動後網址可能會變，到時再貼一次。網址只存在這支手機的鑰匙圈。")
++                }
++                if let address = self.host.address {
+                     Section {
+-                        Toggle("用 Face ID 鎖住台股", isOn: self.$isLockOn)
+-                    } footer: {
+-                        Text("每次打開台股頁，或 App 從背景回來時要解鎖。跳出來的通知不受影響，鎖定畫面看得到內容。")
++                        LabeledContent("目前主機", value: address.base.replacingOccurrences(of: "https://", with: ""))
++                        Button("移除主機", role: .destructive) { self.isRemoving = true }
+                     }
++                }
++                if self.host.address != nil, let current = self.host.portfolio.answer?.fee_disc {
+                     Section {
+-                        LabeledContent("今年目標") { NumberField(self.$goal) }
+-                        LabeledContent("準備金") { NumberField(self.$reserve) }
+-                    } header: {
+-                        Text("KD")
++                        LabeledContent("手續費折數（目前 \(Format.number(current, digits: 2))）") {
++                            NumberField(self.$fee)
++                        }
++                        Button("儲存折數") { self.saveFee(from: current) }.disabled(self.fee == nil || self.fee == current)
+                     } footer: {
+-                        Text("單位是元，填 0 就不顯示。只存在這支手機，不會傳給主機。")
++                        Text("1 是不打折，0.6 是六折。只影響損益的計算，不影響下單。")
+                     }
+                 }
+-                .navigationTitle("台股設定")
+-                .navigationBarTitleDisplayMode(.inline)
+-                .toolbar { Button("完成") { self.dismiss() } }
+-                .modifier(ConfirmModifier(pending: self.$pending))
+-                .confirmationDialog("移除主機？", isPresented: self.$isRemoving, titleVisibility: .visible) {
+-                    Button("移除", role: .destructive) { _ = self.host.setAddress(nil) }
+-                } message: {
+-                    Text("只會刪除手機裡的網址，主機不受影響。")
++                Section {
++                    Toggle("用 Face ID 鎖住台股", isOn: self.$isLockOn)
++                } footer: {
++                    Text("打開台股頁，或 App 從背景回來時要解鎖。關掉後，首頁的金額還是要點一下才會顯示。跳出來的通知不受影響，鎖定畫面看得到內容。")
++                }
++                Section {
++                    LabeledContent("今年目標") { NumberField(self.$goal) }
++                    LabeledContent("準備金") { NumberField(self.$reserve) }
++                } header: {
++                    Text("KD")
++                } footer: {
++                    Text("單位是元，填 0 就不顯示。只存在這支手機，不會傳給主機。")
+                 }
+             }
++            .modifier(ConfirmModifier(pending: self.$pending))
++            .confirmationDialog("移除主機？", isPresented: self.$isRemoving, titleVisibility: .visible) {
++                Button("移除", role: .destructive) { _ = self.host.setAddress(nil) }
++            } message: {
++                Text("只會刪除手機裡的網址，主機不受影響。")
++            }
+         }
+ 
+         private func saveFee(from old: Double) {
+diff --git a/SideStore/Features/Stocks/StocksMorePages.swift b/SideStore/Features/Stocks/StocksMorePages.swift
+index def3fd6a..b90f792c 100644
+--- a/SideStore/Features/Stocks/StocksMorePages.swift
++++ b/SideStore/Features/Stocks/StocksMorePages.swift
+@@ -1,7 +1,7 @@
+ //
+ //  StocksMorePages.swift
+ //
+-//  風向, 定投 and 更多, plus the lists that open from KD.
++//  風向, 定投, 通知 and 主機, plus the lists that open from KD.
+ //
+ 
+ import Charts
+@@ -128,7 +128,7 @@ extension Stocks {
+                 if let market = self.market.answer {
+                     Section {
+                         VStack(alignment: .leading, spacing: 6) {
+-                            Label(self.title(market.regime.state), systemImage: self.icon(market.regime.state))
++                            Label(Self.title(market.regime.state), systemImage: self.icon(market.regime.state))
+                                 .font(.title2.bold()).foregroundStyle(self.color(market.regime.state))
+                             Text(market.regime.text).font(.subheadline)
+                         }
+@@ -148,7 +148,7 @@ extension Stocks {
+             .task { await Stocks.keepFresh({ await self.market.load() }) { 300 } }
+         }
+ 
+-        private func title(_ state: String) -> String { state == "bull" ? "站上月線" : state == "bear" ? "跌破月線" : "資料不足" }
++        static func title(_ state: String) -> String { state == "bull" ? "站上月線" : state == "bear" ? "跌破月線" : "資料不足" }
+         private func icon(_ state: String) -> String { state == "bull" ? "arrow.up.right" : state == "bear" ? "arrow.down.right" : "questionmark" }
+         private func color(_ state: String) -> Color { state == "bull" ? .red : state == "bear" ? .green : .secondary }
+ 
+@@ -358,12 +358,11 @@ extension Stocks {
+         }
+     }
+ 
+-    // MARK: 更多
++    // MARK: 通知與主機
+ 
+-    struct MorePage: View {
++    struct NoticesPage: View {
+         @ObservedObject var host: Host
+         @ObservedObject var alerts: Remote<Alerts>
+-        @ObservedObject var system: Remote<System>
+         @State private var isAllowed = true
+         @State private var isAdding = false
+         @State private var isShowingNoticeSettings = false
+@@ -374,7 +373,6 @@ extension Stocks {
+             List {
+                 self.noticeSections
+                 self.alertSection
+-                self.systemSections
+             }
+             .refreshable { await self.load() }
+             .sheet(isPresented: self.$isAdding) { AlertForm(alerts: self.alerts) }
+@@ -391,7 +389,6 @@ extension Stocks {
+             self.isAllowed = settings.authorizationStatus != .denied
+             await self.host.checkNotices()
+             await self.alerts.load()
+-            await self.system.load()
+         }
+ 
+         @ViewBuilder private var noticeSections: some View {
+@@ -477,8 +474,18 @@ extension Stocks {
+                 }
+             }
+         }
++    }
++
++    struct SystemPage: View {
++        @ObservedObject var system: Remote<System>
++
++        var body: some View {
++            List { self.sections }
++                .refreshable { await self.system.load() }
++                .task { await Stocks.keepFresh({ await self.system.load() }) { 60 } }
++        }
+ 
+-        @ViewBuilder private var systemSections: some View {
++        @ViewBuilder private var sections: some View {
+             StatusRows(remote: self.system)
+             if let system = self.system.answer {
+                 Section("主機") {
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index b1e4dab2..f99432d2 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -58,46 +58,94 @@ extension Stocks {
+         }
+     }
+ 
+-    struct StocksScreen: View {
+-        private enum Page: String, CaseIterable, Identifiable {
+-            case assets = "資產", kd = "KD", market = "風向", auto = "定投", more = "更多"
+-            var id: Self { self }
++    /// One unlock opens every stock page, until the app goes to the background.
++    @MainActor
++    final class Session: ObservableObject {
++        static let shared = Session()
++        @Published private(set) var isLocked = Lock.isOn
++        /// 首頁 keeps the amounts covered until they are asked for, also without the lock.
++        @Published private(set) var showsAmounts = false
++        private var isAsking = false
++
++        private init() {
++            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
++                // At once, before iOS takes the picture for the app switcher.
++                MainActor.assumeIsolated {
++                    Session.shared.isLocked = Lock.isOn
++                    Session.shared.showsAmounts = false
++                }
++            }
++        }
++
++        func unlock() async {
++            guard !self.isAsking else { return }
++            if self.isLocked {
++                self.isAsking = true
++                defer { self.isAsking = false }
++                guard await Lock.unlock() else { return }
++                self.isLocked = false
++            }
++            self.showsAmounts = true
++        }
++    }
++
++    enum Page: Hashable {
++        case assets, kd, market, auto, notices, system, settings
++
++        var title: String {
++            switch self {
++            case .assets:   return "資產"
++            case .kd:       return "KD"
++            case .market:   return "大盤風向"
++            case .auto:     return "定期定額"
++            case .notices:  return "通知與到價提醒"
++            case .system:   return "主機狀態"
++            case .settings: return "台股設定"
++            }
+         }
++    }
++
++    /// One stock page, behind the lock.
++    struct StocksScreen: View {
++        let page: Page
+ 
+         @ObservedObject private var host = Host.shared
+-        @State private var page = Page.assets
++        @ObservedObject private var session = Session.shared
++        @State private var isOnScreen = false
+         @State private var isShowingSettings = false
+-        @State private var isLocked = Lock.isOn
+         @AppStorage(Format.hiddenKey) private var isHidden = false
+ 
+         var body: some View {
+             Group {
+-                if self.isLocked {
++                if self.session.isLocked {
+                     ContentUnavailableView {
+                         Label("台股已鎖住", systemImage: "lock.fill")
+                     } actions: {
+                         Button("解鎖") { self.unlock() }.buttonStyle(.borderedProminent)
+                     }
+                 } else {
+-                    self.content.sheet(isPresented: self.$isShowingSettings) { SettingsView(host: self.host) }
++                    self.content
+                 }
+             }
+-            .onAppear { self.unlock() }
+-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+-                self.isLocked = Lock.isOn
++            .navigationTitle(self.page.title)
++            .onAppear {
++                self.isOnScreen = true
++                self.unlock()
+             }
++            .onDisappear { self.isOnScreen = false }
+             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+-                self.unlock()
++                if self.isOnScreen { self.unlock() }
+             }
+         }
+ 
+         private func unlock() {
+-            guard self.isLocked else { return }
+-            Task { if await Lock.unlock() { self.isLocked = false } }
++            Task { await self.session.unlock() }
+         }
+ 
+         @ViewBuilder private var content: some View {
+-            if self.host.address == nil {
++            if self.page == .settings {
++                SettingsView(host: self.host)
++            } else if self.host.address == nil {
+                 ContentUnavailableView {
+                     Label("連接你的主機", systemImage: "server.rack")
+                 } description: {
+@@ -105,34 +153,47 @@ extension Stocks {
+                 } actions: {
+                     Button("設定網址") { self.isShowingSettings = true }.buttonStyle(.borderedProminent)
+                 }
++                .sheet(isPresented: self.$isShowingSettings) {
++                    NavigationStack {
++                        SettingsView(host: self.host)
++                            .navigationTitle("台股設定")
++                            .navigationBarTitleDisplayMode(.inline)
++                            .toolbar { Button("完成") { self.isShowingSettings = false } }
++                    }
++                }
+             } else {
+-                VStack(spacing: 0) {
+-                    HStack(spacing: 14) {
+-                        Picker("頁面", selection: self.$page) { ForEach(Page.allCases) { Text($0.rawValue).tag($0) } }
+-                            .pickerStyle(.segmented)
+-                        Button { self.isHidden.toggle() } label: { Image(systemName: self.isHidden ? "eye.slash" : "eye") }
+-                            .accessibilityLabel(self.isHidden ? "顯示金額" : "隱藏金額")
+-                        Button { self.isShowingSettings = true } label: { Image(systemName: "gearshape") }
+-                            .accessibilityLabel("設定")
++                Group {
++                    switch self.page {
++                    case .assets:  AssetsPage(holdings: self.host.portfolio, days: self.host.days)
++                    case .kd:      KDPage(holdings: self.host.portfolio, spread: self.host.spread)
++                    case .market:  MarketPage(market: self.host.market)
++                    case .auto:    AutoPage(auto: self.host.auto)
++                    case .notices: NoticesPage(host: self.host, alerts: self.host.alerts)
++                    case .system:  SystemPage(system: self.host.system)
++                    case .settings: EmptyView()
+                     }
+-                    .padding(.horizontal).padding(.vertical, 8)
+-                    Group {
+-                        switch self.page {
+-                        case .assets: AssetsPage(holdings: self.host.portfolio, days: self.host.days)
+-                        case .kd:     KDPage(holdings: self.host.portfolio, spread: self.host.spread)
+-                        case .market: MarketPage(market: self.host.market)
+-                        case .auto:   AutoPage(auto: self.host.auto)
+-                        case .more:   MorePage(host: self.host, alerts: self.host.alerts, system: self.host.system)
+-                        }
++                }
++                // Amounts are formatted while drawing, so draw again when they are hidden or shown.
++                .id(self.isHidden)
++                .toolbar {
++                    if [.assets, .kd, .auto].contains(self.page) {
++                        ToolbarItem(placement: .topBarTrailing) { HideButton(isHidden: self.isHidden) { self.isHidden.toggle() } }
+                     }
+-                    // Amounts are formatted while drawing, so draw again when they are hidden or shown.
+-                    .id(self.isHidden)
+                 }
+-                .background(Color(uiColor: .systemGroupedBackground))
+             }
+         }
+     }
+ 
++    struct HideButton: View {
++        let isHidden: Bool
++        let action: () -> Void
++
++        var body: some View {
++            Button(action: self.action) { Image(systemName: self.isHidden ? "eye.slash" : "eye") }
++                .accessibilityLabel(self.isHidden ? "顯示金額" : "隱藏金額")
++        }
++    }
++
+     /// Loads again and again while a page is on screen.
+     @MainActor
+     static func keepFresh(_ load: @MainActor () async -> Void, every seconds: @MainActor () -> Int) async {
+@@ -173,15 +234,19 @@ extension Stocks {
+         @AppStorage("Features.stocks.order") private var order = Order.value
+         @State private var selected: Portfolio.Row?
+         @State private var isShowingScore = false
++        @State private var isShowingTrend = false
+         @State private var pending: Pending?
+ 
+         var body: some View {
+             List {
+                 StatusRows(remote: self.holdings)
+                 if let portfolio = self.holdings.answer {
+-                    Section { SummaryCard(portfolio: portfolio) } footer: { Text(self.footer(portfolio)) }
+-                    Section { Button("成績單（跟 0050 比、股息）") { self.isShowingScore = true } }
+-                    if let days = self.days.answer?.rows { self.trend(days) }
++                    Section {
++                        Button { self.isShowingTrend = true } label: { AssetsCard(portfolio: portfolio, days: self.days.answer?.rows ?? []) }
++                            .buttonStyle(.plain)
++                            .listRowSeparator(.hidden)
++                            .listRowBackground(Color.clear)
++                    }
+                     self.warnings(portfolio)
+                     Section {
+                         if portfolio.rows.isEmpty { Text("主機上目前沒有持股。").foregroundStyle(.secondary) }
+@@ -189,23 +254,50 @@ extension Stocks {
+                             Button { self.selected = row } label: { HoldingRow(row: row).contentShape(Rectangle()) }
+                                 .buttonStyle(.plain)
+                         }
++                        Text(self.footer(portfolio)).font(.footnote).foregroundStyle(.secondary).listRowSeparator(.hidden)
+                     } header: {
+-                        HStack {
+-                            Text("持股 \(portfolio.rows.count) 檔")
+-                            Spacer()
+-                            Button("同步永豐") { self.sync() }.font(.footnote)
+-                            Menu {
+-                                Picker("排序", selection: self.$order) { ForEach(Order.allCases) { Text($0.rawValue).tag($0) } }
+-                            } label: {
+-                                Label(self.order.rawValue, systemImage: "arrow.up.arrow.down").font(.footnote)
++                        VStack(spacing: 8) {
++                            HStack {
++                                Text("持股 \(portfolio.rows.count) 檔").font(.headline).foregroundStyle(Color.primary)
++                                Spacer()
++                                Button("同步永豐") { self.sync() }.font(.subheadline)
++                                Menu {
++                                    Picker("排序", selection: self.$order) { ForEach(Order.allCases) { Text($0.rawValue).tag($0) } }
++                                } label: {
++                                    Label(self.order.rawValue, systemImage: "arrow.up.arrow.down").font(.subheadline)
++                                }
+                             }
++                            HoldingColumns {
++                                Text("代號・股數")
++                            } price: {
++                                Text("現價")
++                            } average: {
++                                Text("均價")
++                            } profit: {
++                                Text("損益")
++                            }
++                            .font(.caption)
+                         }
++                        .padding(.vertical, 4)
+                     }
+                 }
+             }
++            .listStyle(.plain)
+             .refreshable { await self.holdings.load() }
++            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("成績單") { self.isShowingScore = true } } }
+             .sheet(item: self.$selected) { HoldingDetail(row: $0) }
+             .sheet(isPresented: self.$isShowingScore) { ScoreView(score: Host.shared.score) }
++            .sheet(isPresented: self.$isShowingTrend) {
++                NavigationStack {
++                    List {
++                        if let portfolio = self.holdings.answer { Section { SummaryCard(portfolio: portfolio) } }
++                        if let days = self.days.answer?.rows { self.trend(days) }
++                    }
++                    .navigationTitle("總資產")
++                    .navigationBarTitleDisplayMode(.inline)
++                    .toolbar { Button("完成") { self.isShowingTrend = false } }
++                }
++            }
+             .modifier(ConfirmModifier(pending: self.$pending))
+             .task { await self.days.load() }
+             // Every 10 seconds while the market is open, like the host's page.
+@@ -319,33 +411,106 @@ extension Stocks {
+         }
+     }
+ 
++    /// The line without axes on a card.
++    struct Sparkline: View {
++        let values: [Double]
++
++        var body: some View {
++            Chart(Array(self.values.enumerated()), id: \.offset) { index, value in
++                LineMark(x: .value("日", index), y: .value("元", value)).foregroundStyle(Color.blue)
++            }
++            .chartXAxis(.hidden)
++            .chartYAxis(.hidden)
++            .chartYScale(domain: .automatic(includesZero: false))
++            .accessibilityHidden(true)
++        }
++
++        /// The last 30 closes, then the value now.
++        static func values(_ days: [AssetDays.Day], now: Double?) -> [Double] {
++            days.suffix(30).map(\.value) + (now.map { [$0] } ?? [])
++        }
++    }
++
++    struct AssetsCard: View {
++        let portfolio: Portfolio
++        let days: [AssetDays.Day]
++
++        var body: some View {
++            HStack(spacing: 12) {
++                VStack(alignment: .leading, spacing: 3) {
++                    Text("總市值").font(.subheadline).foregroundStyle(.secondary)
++                    Text(Format.money(self.portfolio.marketValue)).font(.title.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
++                    self.result("未含息", self.portfolio.profit)
++                    self.result("含息", self.portfolio.profitWithDividends)
++                }
++                Spacer(minLength: 0)
++                let values = Sparkline.values(self.days, now: self.portfolio.marketValue)
++                if values.count > 2 { Sparkline(values: values).frame(width: 110, height: 56) }
++                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
++            }
++            .padding(16)
++            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
++            .contentShape(Rectangle())
++            .accessibilityElement(children: .combine)
++            .accessibilityHint("打開走勢")
++        }
++
++        private func result(_ title: String, _ value: Double?) -> some View {
++            HStack(spacing: 6) {
++                Text(title).foregroundStyle(.secondary)
++                Text("\(Format.signed(value)) \(Format.ratio(value, of: self.portfolio.summary.invested))").foregroundStyle(Format.color(value))
++            }
++            .font(.footnote.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
++        }
++    }
++
++    /// Keeps the column titles and the rows in line.
++    struct HoldingColumns<Name: View, Price: View, Average: View, Profit: View>: View {
++        @ViewBuilder let name: () -> Name
++        @ViewBuilder let price: () -> Price
++        @ViewBuilder let average: () -> Average
++        @ViewBuilder let profit: () -> Profit
++        @ScaledMetric private var scale = 1.0
++
++        var body: some View {
++            HStack(spacing: 8) {
++                self.name().frame(maxWidth: .infinity, alignment: .leading)
++                self.price().frame(width: 58 * self.scale, alignment: .trailing)
++                self.average().frame(width: 56 * self.scale, alignment: .trailing)
++                self.profit().frame(width: 84 * self.scale, alignment: .trailing)
++            }
++            // Larger than this, four columns no longer fit next to each other.
++            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
++        }
++    }
++
+     struct HoldingRow: View {
+         let row: Portfolio.Row
+ 
+-        /// The name has the first line to itself and the result, so long ETF names are not cut.
+         var body: some View {
+-            VStack(alignment: .leading, spacing: 3) {
+-                HStack(alignment: .firstTextBaseline, spacing: 5) {
+-                    Text(self.row.name).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+-                    if self.row.isSerious {
+-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).accessibilityLabel("有較嚴重的警訊")
++            HoldingColumns {
++                VStack(alignment: .leading, spacing: 1) {
++                    HStack(spacing: 4) {
++                        // Long ETF names take two lines, so they are not cut.
++                        Text(self.row.name).font(.subheadline.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.8)
++                        if self.row.isSerious {
++                            Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange).accessibilityLabel("有較嚴重的警訊")
++                        }
+                     }
+-                    Spacer(minLength: 8)
+-                    Text(Format.signed(self.row.profit)).font(.headline.monospacedDigit()).foregroundStyle(Format.color(self.row.profit)).fixedSize()
+-                }
+-                HStack(alignment: .firstTextBaseline) {
+-                    Text("\(self.row.code)・\(Format.money(self.row.shares)) 股").foregroundStyle(.secondary)
+-                    Spacer(minLength: 8)
+-                    Text(Format.ratio(self.row.profit, of: self.row.cost)).foregroundStyle(Format.color(self.row.profit))
++                    Text("\(self.row.code)・\(Format.money(self.row.shares)) 股").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                 }
+-                .font(.footnote.monospacedDigit())
+-                HStack(spacing: 12) {
+-                    Text("現價 \(Format.price(self.row.price))")
+-                    Text("均價 \(Format.price(self.row.avg))").foregroundStyle(.secondary)
++            } price: {
++                Text(Format.price(self.row.price)).font(.subheadline)
++            } average: {
++                Text(Format.price(self.row.avg)).font(.subheadline).foregroundStyle(.secondary)
++            } profit: {
++                VStack(alignment: .trailing, spacing: 1) {
++                    Text(Format.signed(self.row.profit)).font(.subheadline.weight(.semibold))
++                    Text(Format.ratio(self.row.profit, of: self.row.cost)).font(.caption)
+                 }
+-                .font(.footnote.monospacedDigit())
++                .foregroundStyle(Format.color(self.row.profit))
+             }
+-            .padding(.vertical, 2)
++            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+             .accessibilityElement(children: .combine)
+         }
+     }
