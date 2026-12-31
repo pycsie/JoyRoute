@@ -362,7 +362,7 @@ func testHome() throws {
     """))
     check("home: trouble and orders first", items.prefix(2).map(\.kind) == [.problem, .order] && items[1].title == "買 丁 委託中")
     check("home: only prices within 2%, nearest first, each stock once", items.dropFirst(2).map(\.title)
-        == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉（會自動買）"])
+        == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉（只提醒）"])
     check("home: the price is shown", items[4].detail == "第 1 次攤平 93")
     func death(_ cross: String) throws -> [String] {
         S.homeItems(try spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#,
