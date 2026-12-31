@@ -362,7 +362,7 @@ func testHome() throws {
     """))
     check("home: trouble and orders first", items.prefix(2).map(\.kind) == [.problem, .order] && items[1].title == "買 丁 委託中")
     check("home: only prices within 2%, nearest first, each stock once", items.dropFirst(2).map(\.title)
-        == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉（只提醒）"])
+        == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉"] && items.last?.detail.hasSuffix("\n只提醒") == true)
     check("home: the price is shown", items[4].detail == "第 1 次攤平 93")
     func death(_ cross: String) throws -> [String] {
         S.homeItems(try spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#,
@@ -377,7 +377,7 @@ func testHome() throws {
         ["auto", "remind"].map { auto in
             S.homeItems(try! spread("{\"cfg\":\(cfg),\"orders\":[],\"pos\":[]}", items: """
             [{"code":"8","name":"己","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":101,"p":100,"auto":"\(auto)"}}]
-            """))[0].title.contains("會自動買")
+            """))[0].detail.hasSuffix("\n會自動買")
         }
     } == [[true, false], [true, false], [false, false]])
     try check("home: a death cross has its own kind", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#,

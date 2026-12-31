@@ -124,10 +124,10 @@ index 00000000..56cbe628
 +}
 diff --git a/SideStore/Features/Houses/HousesScreen.swift b/SideStore/Features/Houses/HousesScreen.swift
 new file mode 100644
-index 00000000..4cc9634b
+index 00000000..253296ef
 --- /dev/null
 +++ b/SideStore/Features/Houses/HousesScreen.swift
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,286 @@
 +//
 +//  HousesScreen.swift
 +//
@@ -344,11 +344,22 @@ index 00000000..4cc9634b
 +    @Published private(set) var canGoBack = false
 +    @Published private(set) var error: String?
 +
-+    let webView = WKWebView()
++    /// The sites have no use for the location, so they are told no without asking the user.
++    private static let noLocation = WKUserScript(source: """
++    navigator.geolocation.getCurrentPosition = navigator.geolocation.watchPosition = function (found, failed) {
++        if (failed) failed({ code: 1, message: "denied", PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
++        return 0;
++    };
++    """, injectionTime: .atDocumentStart, forMainFrameOnly: false)
++
++    let webView: WKWebView
 +    private var last: URL
 +    private var observations: [NSKeyValueObservation] = []
 +
 +    init(_ url: URL) {
++        let configuration = WKWebViewConfiguration()
++        configuration.userContentController.addUserScript(Self.noLocation)
++        self.webView = WKWebView(frame: .zero, configuration: configuration)
 +        self.last = url
 +        super.init()
 +        self.webView.navigationDelegate = self
@@ -471,7 +482,7 @@ index fe8b41ec..5917a9b0 100644
      }
  }
 diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
-index 57a5b175..46d58604 100644
+index 57a5b175..225e5dbe 100644
 --- a/SideStore/Features/Stocks/StockHomeData.swift
 +++ b/SideStore/Features/Stocks/StockHomeData.swift
 @@ -8,7 +8,7 @@ import Foundation
@@ -497,7 +508,7 @@ index 57a5b175..46d58604 100644
 +        let isTrading = trading.cfg.enabled != false && (trading.halt ?? "").isEmpty
 +        items += spread.nearCross.map { item in
 +            let action = isTrading && item.kdx?.auto == "auto" ? "會自動買" : "只提醒"
-+            return HomeItem(kind: .cross, title: "\(item.name) 快低檔金叉（\(action)）", detail: item.kdx?.text ?? "")
++            return HomeItem(kind: .cross, title: "\(item.name) 快低檔金叉", detail: [item.kdx?.text ?? "", action].joined(separator: "\n"))
 +        }
          return items
      }
