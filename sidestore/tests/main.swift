@@ -362,7 +362,7 @@ func testHome() throws {
     """))
     check("home: trouble and orders first", items.prefix(2).map(\.kind) == [.problem, .order] && items[1].title == "買 丁 委託中")
     check("home: only prices within 2%, nearest first, each stock once", items.dropFirst(2).map(\.title)
-        == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉"])
+        == ["戊 已到加碼價", "丙 再漲 0.5% 賣出", "甲 再跌 1.1% 加碼", "己 快低檔金叉（會自動買）"])
     check("home: the price is shown", items[4].detail == "第 1 次攤平 93")
     func death(_ cross: String) throws -> [String] {
         S.homeItems(try spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#,
@@ -373,6 +373,15 @@ func testHome() throws {
     try check("home: close to the death cross", death(#"{"k0":80,"d0":75,"up":true,"cross":98.5,"p":100}"#) == ["甲 接近死叉價"])
     try check("home: far from it, or K not above 70", death(#"{"k0":80,"d0":75,"up":true,"cross":95,"p":100}"#).isEmpty
         && death(#"{"k0":60,"d0":55,"up":true,"cross":102.7,"p":100}"#).isEmpty)
+    try check("home: what happens at a golden cross", [#"{"avg_levels":[7]}"#, #"{"enabled":true}"#, #"{"enabled":false}"#].map { cfg in
+        ["auto", "remind"].map { auto in
+            S.homeItems(try! spread("{\"cfg\":\(cfg),\"orders\":[],\"pos\":[]}", items: """
+            [{"code":"8","name":"己","ok":false,"status":"x","price":100,"kdx":{"k0":25,"d0":26,"up":false,"cross":101,"p":100,"auto":"\(auto)"}}]
+            """))[0].title.contains("會自動買")
+        }
+    } == [[true, false], [true, false], [false, false]])
+    try check("home: a death cross has its own kind", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#,
+        items: #"[{"code":"1","name":"甲","ok":false,"status":"x","kdx":{"k0":80,"d0":75,"up":true,"cross":98.5,"p":100}}]"#)).map(\.kind) == [.death])
     try check("home: nothing near", S.homeItems(spread(#"{"cfg":{"avg_levels":[7]},"orders":[],"pos":[{"code":"1","name":"甲","qty":1,"entry":100,"now":100}]}"#)).isEmpty)
     try check("home: no KD on the host", S.homeItems(JSONDecoder().decode(S.Spread.self, from: Data(#"{"items":[]}"#.utf8))).isEmpty)
 
@@ -413,5 +422,37 @@ func testSimulation() {
     check("route: nothing to tell", RouteText.remaining(length: 0, progress: 0, speedKmh: 5) == nil && RouteText.remaining(length: 9, progress: 0, speedKmh: 0) == nil)
 }
 testSimulation()
+
+// MARK: Houses
+
+func testHouses() {
+    var search = HouseSearch()
+    search.districts = ["南屯區", "中區"]
+    search.maxPrice = 1000
+    search.minRooms = 3
+    func address(_ site: HouseSite) -> String { site.url(search).absoluteString.removingPercentEncoding! }
+    check("houses: rakuya", address(.rakuya) == "https://www.rakuya.com.tw/sell/result?zipcode=400,408&price=~1000&room=3~&sort=21")
+    check("houses: hbhousing", address(.hbhousing) == "https://www.hbhousing.com.tw/buyhouse/台中市/400-408/1000-down-price/3_9_room-pattern/shelf_new-sort")
+    check("houses: 591", address(.site591) == "https://sale.591.com.tw/?shType=list&regionid=8&section=98,105&price=0$_1000$&pattern=3,4,5")
+    check("houses: yungching", address(.yungching) == "https://buy.yungching.com.tw/list/台中市-中區,台中市-南屯區_c/-1000_price/3-_rmp")
+    check("houses: sinyi", address(.sinyi) == "https://www.sinyi.com.tw/buy/list/1000-down-price/Taichung-city/400-408-zip")
+    search.needsParking = true
+    check("houses: parking", address(.rakuya).contains("&other=PF,PM&") && HouseSite.rakuya.leftOut(search).isEmpty && HouseSite.sinyi.leftOut(search) == ["房數", "車位"])
+    let all = HouseSearch.districts.flatMap { district in (1...4).map { HouseSearch(districts: [district.name], maxPrice: 3000, minRooms: $0, needsParking: true) } }
+    check("houses: every choice gives an address", all.allSatisfy { search in HouseSite.allCases.allSatisfy { $0.url(search).scheme == "https" } })
+
+    var settings = HouseSettings()
+    settings.change(search)
+    let page = URL(string: "https://sale.591.com.tw/?a=1")!
+    settings.startPages["site591"] = page
+    settings.change(search)
+    check("houses: a start page stays with the same conditions", settings.start(.site591) == page && settings.start(.rakuya) == HouseSite.rakuya.url(search))
+    let copy = try? JSONDecoder().decode(HouseSettings.self, from: JSONEncoder().encode(settings))
+    check("houses: saved and read again", copy == settings)
+    search.maxPrice = 1100
+    settings.change(search)
+    check("houses: and goes when they change", settings.startPages.isEmpty && settings.search == search)
+}
+testHouses()
 
 exit(failed == 0 ? 0 : 1)

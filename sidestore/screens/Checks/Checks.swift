@@ -141,6 +141,37 @@ final class Checks: XCTestCase {
         }
     }
 
+    func test7Houses() {
+        self.start()
+        self.tab("更多")
+        self.app.swipeUp()
+        self.press(self.button("找房"), "找房")
+        self.expect("先選至少一個區")
+        self.press(self.app.buttons["南屯區"], "南屯區")
+        self.press(self.app.buttons["西屯區"], "西屯區")
+        self.shoot("50-houses")
+        self.press(self.button("查詢五家"), "查詢五家")
+        XCTAssertTrue(self.app.webViews.firstMatch.waitForExistence(timeout: 10), "no page opened")
+        self.shoot("51-houses-rakuya", after: 12)
+        self.press(self.app.buttons["住商"], "住商")
+        self.shoot("52-houses-hbhousing", after: 12)
+        self.press(self.button("更多動作"), "更多動作")
+        self.shoot("53-houses-menu", after: 1)
+        self.press(self.button("設成起始頁"), "設成起始頁")
+        self.expect("下次會直接打開這一頁")
+        self.app.alerts.buttons.firstMatch.tap()
+        // The conditions are still there after going back, and after starting again.
+        self.press(self.app.navigationBars.buttons.firstMatch, "back")
+        XCTAssertTrue(self.app.buttons["南屯區"].waitForExistence(timeout: 4) && self.app.buttons["南屯區"].isSelected, "the district was not kept")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        self.start()
+        self.tab("更多")
+        self.app.swipeUp()
+        self.press(self.button("找房"), "找房")
+        XCTAssertTrue(self.app.buttons["南屯區"].waitForExistence(timeout: 4) && self.app.buttons["南屯區"].isSelected, "the conditions were not saved")
+    }
+
     func test4Map() {
         self.start()
         self.tab("定位")

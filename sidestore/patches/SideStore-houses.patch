@@ -1,0 +1,504 @@
+diff --git a/SideStore/Features/FeatureTabs.swift b/SideStore/Features/FeatureTabs.swift
+index 02c147f4..27bb9e79 100644
+--- a/SideStore/Features/FeatureTabs.swift
++++ b/SideStore/Features/FeatureTabs.swift
+@@ -138,7 +138,7 @@ final class FeatureRouter: ObservableObject {
+     static let shared = FeatureRouter()
+ 
+     enum Page: Hashable {
+-        case stocks(Stocks.Page), features, sideStore
++        case stocks(Stocks.Page), houses, features, sideStore
+     }
+ 
+     @Published var path: [Page] = []
+diff --git a/SideStore/Features/HomeScreen.swift b/SideStore/Features/HomeScreen.swift
+index f4c122ab..4c7ae50b 100644
+--- a/SideStore/Features/HomeScreen.swift
++++ b/SideStore/Features/HomeScreen.swift
+@@ -139,6 +139,7 @@ struct HomeScreen: View {
+         case .order:   return "clock"
+         case .buy:     return "arrow.down.right"
+         case .sell:    return "arrow.up.right"
++        case .death:   return "chart.line.downtrend.xyaxis"
+         case .cross:   return "chart.line.uptrend.xyaxis"
+         }
+     }
+@@ -148,7 +149,7 @@ struct HomeScreen: View {
+         case .problem: return .red
+         case .order:   return .gray
+         case .buy:     return .orange
+-        case .sell:    return .pink
++        case .sell, .death: return .pink
+         case .cross:   return .blue
+         }
+     }
+diff --git a/SideStore/Features/Houses/HouseSearch.swift b/SideStore/Features/Houses/HouseSearch.swift
+new file mode 100644
+index 00000000..56cbe628
+--- /dev/null
++++ b/SideStore/Features/Houses/HouseSearch.swift
+@@ -0,0 +1,84 @@
++//
++//  HouseSearch.swift
++//
++//  What to look for, and the address of each site's own page for it. Foundation only, so it can be tested without the app.
++//
++
++import Foundation
++
++struct HouseSearch: Codable, Equatable {
++    /// In the order the pages list them, with the postal code and 591's own number.
++    static let districts: [(name: String, zip: Int, id591: Int)] = [
++        ("中區", 400, 98), ("東區", 401, 99), ("南區", 402, 100), ("西區", 403, 101),
++        ("北區", 404, 102), ("北屯區", 406, 103), ("西屯區", 407, 104), ("南屯區", 408, 105),
++    ]
++
++    var districts: [String] = []
++    /// In units of ten thousand.
++    var maxPrice = 1500
++    var minRooms = 2
++    var needsParking = false
++
++    fileprivate var chosen: [(name: String, zip: Int, id591: Int)] { Self.districts.filter { self.districts.contains($0.name) } }
++}
++
++enum HouseSite: String, CaseIterable, Identifiable {
++    /// The ones whose address carries the most conditions come first.
++    case rakuya, hbhousing, site591, yungching, sinyi
++
++    var id: String { self.rawValue }
++
++    var title: String {
++        switch self {
++        case .site591:   return "591"
++        case .rakuya:    return "樂屋"
++        case .yungching: return "永慶"
++        case .sinyi:     return "信義"
++        case .hbhousing: return "住商"
++        }
++    }
++
++    /// The conditions that the address can't carry, to choose on the page itself.
++    func leftOut(_ search: HouseSearch) -> [String] {
++        var names = [String]()
++        if self == .sinyi { names.append("房數") }
++        if search.needsParking, self != .rakuya { names.append("車位") }
++        return names
++    }
++
++    func url(_ search: HouseSearch) -> URL {
++        let zips = search.chosen.map { String($0.zip) }
++        let price = search.maxPrice, rooms = search.minRooms
++        let address: String
++        switch self {
++        case .site591:
++            address = "https://sale.591.com.tw/?shType=list&regionid=8&section=" + search.chosen.map { String($0.id591) }.joined(separator: ",")
++                + "&price=0$_\(price)$&pattern=" + (rooms...5).map(String.init).joined(separator: ",")
++        case .rakuya:
++            address = "https://www.rakuya.com.tw/sell/result?zipcode=" + zips.joined(separator: ",") + "&price=~\(price)&room=\(rooms)~"
++                + (search.needsParking ? "&other=PF,PM" : "") + "&sort=21"
++        case .yungching:
++            address = "https://buy.yungching.com.tw/list/" + search.chosen.map { "台中市-" + $0.name }.joined(separator: ",") + "_c/-\(price)_price/\(rooms)-_rmp"
++        case .sinyi:
++            address = "https://www.sinyi.com.tw/buy/list/\(price)-down-price/Taichung-city/" + zips.joined(separator: "-") + "-zip"
++        case .hbhousing:
++            address = "https://www.hbhousing.com.tw/buyhouse/台中市/" + zips.joined(separator: "-") + "/\(price)-down-price/\(rooms)_9_room-pattern/shelf_new-sort"
++        }
++        return URL(string: address.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed)!)!
++    }
++}
++
++/// Everything the page remembers: the conditions, and the pages the user chose to start from.
++struct HouseSettings: Codable, Equatable {
++    var search = HouseSearch()
++    var startPages: [String: URL] = [:]
++
++    func start(_ site: HouseSite) -> URL { self.startPages[site.rawValue] ?? site.url(self.search) }
++
++    /// A start page belongs to the conditions it was chosen under.
++    mutating func change(_ search: HouseSearch) {
++        guard search != self.search else { return }
++        self.search = search
++        self.startPages = [:]
++    }
++}
+diff --git a/SideStore/Features/Houses/HousesScreen.swift b/SideStore/Features/Houses/HousesScreen.swift
+new file mode 100644
+index 00000000..4cc9634b
+--- /dev/null
++++ b/SideStore/Features/Houses/HousesScreen.swift
+@@ -0,0 +1,275 @@
++//
++//  HousesScreen.swift
++//
++//  One set of conditions, and the sites' own result pages for it. The pages are shown as they are:
++//  nothing on them is read or kept, except the address that the user chooses as a start page.
++//
++
++import SwiftUI
++import WebKit
++
++@available(iOS 17.0, *)
++struct HousesScreen: View {
++    private static let store = FeatureStore(id: "houses")
++
++    @State private var settings = HouseSettings()
++    @State private var draft = HouseSearch()
++    @State private var problem: String?
++    @State private var isLoaded = false
++    @State private var isShowingPages = false
++
++    var body: some View {
++        Form {
++            Section {
++                SwiftUI.Button {
++                    self.settings.change(self.draft)
++                    self.save()
++                    self.isShowingPages = true
++                } label: {
++                    Text("查詢五家").font(.headline).frame(maxWidth: .infinity)
++                }
++                .buttonStyle(.borderedProminent)
++                .disabled(self.draft.districts.isEmpty)
++                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
++            } footer: {
++                if let problem = self.problem {
++                    Text(problem).foregroundStyle(.orange)
++                } else if self.draft.districts.isEmpty {
++                    Text("先選至少一個區。")
++                }
++            }
++            Section("台中市") {
++                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], spacing: 10) {
++                    ForEach(HouseSearch.districts, id: \.name) { self.districtButton($0.name) }
++                }
++                .padding(.vertical, 4)
++            }
++            Section {
++                Picker("總價上限", selection: self.$draft.maxPrice) {
++                    ForEach(Array(stride(from: 600, through: 3000, by: 100)), id: \.self) { Text("\($0) 萬").tag($0) }
++                }
++                Picker("房數", selection: self.$draft.minRooms) {
++                    ForEach(1..<5) { Text("\($0) 房以上").tag($0) }
++                }
++                Toggle("要有車位", isOn: self.$draft.needsParking)
++            } footer: {
++                Text("條件會記住。App 只打開各網站自己的頁面，不會讀取或儲存房源。改條件後，「設成起始頁」的頁面會清除。")
++            }
++        }
++        .navigationDestination(isPresented: self.$isShowingPages) {
++            HousePagesView(settings: self.$settings, save: self.save)
++        }
++        .onAppear(perform: self.load)
++    }
++
++    private func districtButton(_ name: String) -> some View {
++        let isOn = self.draft.districts.contains(name)
++        return SwiftUI.Button {
++            if isOn { self.draft.districts.removeAll { $0 == name } } else { self.draft.districts.append(name) }
++        } label: {
++            Text(name).lineLimit(1).frame(maxWidth: .infinity).padding(.vertical, 8)
++                .foregroundStyle(isOn ? Color.white : Color.primary)
++                .background(isOn ? Color.accentColor : Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
++        }
++        .buttonStyle(.plain)
++        .accessibilityAddTraits(isOn ? .isSelected : [])
++    }
++
++    private func load() {
++        guard !self.isLoaded else { return }
++        self.isLoaded = true
++        do {
++            self.settings = try Self.store.load(HouseSettings.self, from: "settings") ?? HouseSettings()
++        } catch {
++            self.problem = error.localizedDescription
++        }
++        self.draft = self.settings.search
++    }
++
++    private func save() {
++        do {
++            try Self.store.save(self.settings, to: "settings")
++            self.problem = nil
++        } catch {
++            self.problem = "條件沒有存起來：\(error.localizedDescription)"
++        }
++    }
++}
++
++@available(iOS 17.0, *)
++private struct HousePagesView: View {
++    @Binding var settings: HouseSettings
++    let save: () -> Void
++
++    @State private var site = HouseSite.rakuya
++    /// A site is only opened when its tab is chosen, and then stays where it was.
++    @State private var pages: [HouseSite: HousePage] = [:]
++    @State private var hasSetStart = false
++
++    var body: some View {
++        VStack(spacing: 0) {
++            Picker("網站", selection: self.$site) {
++                ForEach(HouseSite.allCases) { Text($0.title).tag($0) }
++            }
++            .pickerStyle(.segmented)
++            .padding(.horizontal).padding(.vertical, 8)
++            if self.settings.startPages[self.site.rawValue] == nil {
++                let leftOut = self.site.leftOut(self.settings.search)
++                if !leftOut.isEmpty {
++                    Text("這家要自己選：" + leftOut.joined(separator: "、")).font(.footnote).foregroundStyle(.secondary).padding(.bottom, 6)
++                }
++            }
++            if let page = self.pages[self.site] {
++                HousePageView(page: page).id(self.site)
++            } else {
++                Spacer()
++            }
++        }
++        .navigationTitle("找房").navigationBarTitleDisplayMode(.inline)
++        .toolbar {
++            ToolbarItem(placement: .primaryAction) {
++                Menu {
++                    SwiftUI.Button("把這一頁設成起始頁", systemImage: "pin", action: self.setStart)
++                    if self.settings.startPages[self.site.rawValue] != nil {
++                        SwiftUI.Button("取消起始頁", systemImage: "pin.slash", action: self.removeStart)
++                    }
++                    SwiftUI.Button("回到搜尋結果", systemImage: "list.bullet") { self.pages[self.site]?.open(self.settings.start(self.site)) }
++                    SwiftUI.Button("用 Safari 開啟", systemImage: "safari") {
++                        UIApplication.shared.open(self.pages[self.site]?.webView.url ?? self.settings.start(self.site))
++                    }
++                } label: {
++                    Label("更多動作", systemImage: "ellipsis.circle")
++                }
++            }
++        }
++        .alert("下次會直接打開這一頁", isPresented: self.$hasSetStart) {} message: { Text("只記住 \(self.site.title) 的網址，頁面內容不會儲存。") }
++        .onAppear(perform: self.openSite)
++        .onChange(of: self.site) { self.openSite() }
++    }
++
++    private func openSite() {
++        guard self.pages[self.site] == nil else { return }
++        self.pages[self.site] = HousePage(self.settings.start(self.site))
++    }
++
++    private func setStart() {
++        guard let url = self.pages[self.site]?.webView.url else { return }
++        self.settings.startPages[self.site.rawValue] = url
++        self.save()
++        self.hasSetStart = true
++    }
++
++    private func removeStart() {
++        self.settings.startPages[self.site.rawValue] = nil
++        self.save()
++        self.pages[self.site]?.open(self.settings.start(self.site))
++    }
++}
++
++@available(iOS 17.0, *)
++private struct HousePageView: View {
++    @ObservedObject var page: HousePage
++
++    var body: some View {
++        HouseWebView(webView: self.page.webView)
++            .overlay {
++                if let error = self.page.error {
++                    ContentUnavailableView {
++                        Label("打不開網頁", systemImage: "wifi.exclamationmark")
++                    } description: {
++                        Text(error)
++                    } actions: {
++                        SwiftUI.Button("再試一次") { self.page.reload() }.buttonStyle(.borderedProminent)
++                    }
++                    .background(Color(.systemBackground))
++                }
++            }
++            .safeAreaInset(edge: .bottom, spacing: 0) {
++                HStack {
++                    SwiftUI.Button("上一頁", systemImage: "chevron.backward") { self.page.webView.goBack() }.disabled(!self.page.canGoBack)
++                    Spacer()
++                    if self.page.isLoading { ProgressView() }
++                    Spacer()
++                    SwiftUI.Button("重新整理", systemImage: "arrow.clockwise") { self.page.reload() }
++                }
++                .labelStyle(.iconOnly).font(.title3)
++                .padding(.horizontal, 24).padding(.vertical, 10)
++                .background(.bar)
++            }
++    }
++}
++
++@available(iOS 17.0, *)
++private struct HouseWebView: UIViewRepresentable {
++    let webView: WKWebView
++
++    func makeUIView(context: Context) -> WKWebView { self.webView }
++    func updateUIView(_ webView: WKWebView, context: Context) {}
++}
++
++/// One site's own browser page.
++@MainActor
++private final class HousePage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
++    @Published private(set) var isLoading = false
++    @Published private(set) var canGoBack = false
++    @Published private(set) var error: String?
++
++    let webView = WKWebView()
++    private var last: URL
++    private var observations: [NSKeyValueObservation] = []
++
++    init(_ url: URL) {
++        self.last = url
++        super.init()
++        self.webView.navigationDelegate = self
++        self.webView.uiDelegate = self
++        self.observations = [
++            self.webView.observe(\.isLoading) { [weak self] _, _ in Task { @MainActor in self?.update() } },
++            self.webView.observe(\.canGoBack) { [weak self] _, _ in Task { @MainActor in self?.update() } },
++        ]
++        self.open(url)
++    }
++
++    func open(_ url: URL) {
++        self.last = url
++        self.error = nil
++        self.webView.load(URLRequest(url: url))
++    }
++
++    func reload() {
++        // After a failure there may be no page to load again.
++        if self.error != nil || self.webView.url == nil { self.open(self.last) } else { self.webView.reload() }
++    }
++
++    private func update() {
++        self.isLoading = self.webView.isLoading
++        self.canGoBack = self.webView.canGoBack
++    }
++
++    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
++        guard let url = action.request.url, let scheme = url.scheme?.lowercased(), !["http", "https", "about", "blob", "data"].contains(scheme) else {
++            return .allow
++        }
++        // A phone number or another app, and only when it was tapped.
++        if action.navigationType == .linkActivated { _ = await UIApplication.shared.open(url) }
++        return .cancel
++    }
++
++    /// Links for a new window open here instead.
++    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
++        webView.load(action.request)
++        return nil
++    }
++
++    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
++        let error = error as NSError
++        // Stopped by the next page, or handed to another app.
++        guard error.code != NSURLErrorCancelled, error.domain != "WebKitErrorDomain" else { return }
++        if let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL { self.last = url }
++        self.error = error.localizedDescription
++    }
++
++    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { self.error = nil }
++
++    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
++}
+diff --git a/SideStore/Features/MoreScreen.swift b/SideStore/Features/MoreScreen.swift
+index 02b5e994..ff14536e 100644
+--- a/SideStore/Features/MoreScreen.swift
++++ b/SideStore/Features/MoreScreen.swift
+@@ -48,6 +48,9 @@ struct MoreScreen: View {
+                     self.link("主機狀態", "server.rack", .stocks(.system), value: self.system.answer.map { $0.health.ok ? "正常" : "有異常" })
+                     self.link("台股設定", "gearshape", .stocks(.settings))
+                 }
++                Section("生活") {
++                    self.link("找房", "building.2", .houses)
++                }
+                 Section("App") {
+                     self.link("功能開關", "switch.2", .features)
+                     self.link("SideStore 頁面", "shippingbox", .sideStore)
+@@ -79,10 +82,13 @@ struct MoreScreen: View {
+         case .stocks(let page):
+             FeatureView(feature: .stocks) { Stocks.StocksScreen(page: page) }
+                 .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
++        case .houses:
++            FeatureView(feature: .houses) { HousesScreen() }
++                .navigationTitle("找房").navigationBarTitleDisplayMode(.inline)
+         case .features:
+             List {
+                 Section {
+-                    ForEach([PersonalFeature.joyroute, .stocks]) { feature in
++                    ForEach([PersonalFeature.joyroute, .stocks, .houses]) { feature in
+                         Toggle(feature.title, isOn: Binding(
+                             get: { self.model.status(of: feature) == .enabled },
+                             set: { self.model.setEnabled($0, for: feature) }
+@@ -110,7 +116,7 @@ struct MoreScreen: View {
+             HStack(spacing: 14) {
+                 if let expiration = self.expiration { self.ring(expiration) }
+                 VStack(alignment: .leading, spacing: 2) {
+-                    Text(self.expiration.map { Signature.text($0) } ?? "簽章").font(.headline)
++                    Text(self.expiration.map { Signature.text($0) } ?? "簽章").font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                     if let expiration = self.expiration {
+                         Text(expiration.formatted(.dateTime.month(.defaultDigits).day().hour().minute()) + " 到期")
+                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.6)
+@@ -118,7 +124,7 @@ struct MoreScreen: View {
+                 }
+                 Spacer(minLength: 8)
+                 if !self.isRefreshing {
+-                    Button("立即續簽") { Task { await self.refresh() } }.buttonStyle(.borderedProminent)
++                    Button("立即續簽") { Task { await self.refresh() } }.buttonStyle(.borderedProminent).fixedSize()
+                 }
+             }
+             .padding(.vertical, 4)
+diff --git a/SideStore/Features/PersonalFeature.swift b/SideStore/Features/PersonalFeature.swift
+index fe8b41ec..5917a9b0 100644
+--- a/SideStore/Features/PersonalFeature.swift
++++ b/SideStore/Features/PersonalFeature.swift
+@@ -10,6 +10,7 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+     case home
+     case joyroute
+     case stocks
++    case houses
+ 
+     var id: String { self.rawValue }
+ 
+@@ -18,6 +19,7 @@ enum PersonalFeature: String, CaseIterable, Identifiable {
+         case .home:     return "首頁"
+         case .joyroute: return "模擬定位"
+         case .stocks:   return "台股"
++        case .houses:   return "找房"
+         }
+     }
+ }
+diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
+index 57a5b175..46d58604 100644
+--- a/SideStore/Features/Stocks/StockHomeData.swift
++++ b/SideStore/Features/Stocks/StockHomeData.swift
+@@ -8,7 +8,7 @@ import Foundation
+ 
+ extension Stocks {
+     struct HomeItem: Identifiable, Equatable {
+-        enum Kind { case problem, order, buy, sell, cross }
++        enum Kind { case problem, order, buy, sell, death, cross }
+         let kind: Kind
+         let title: String
+         let detail: String
+@@ -43,12 +43,16 @@ extension Stocks {
+             }
+             if let cross = spread.items.first(where: { $0.code == position.code })?.kdx, cross.isNearDeath, let distance = cross.distance {
+                 let title = distance < 0 ? "接近死叉價" : cross.next == true ? "明天可能死叉賣出" : "可能死叉賣出"
+-                mine.append((max(-distance, 0), HomeItem(kind: .cross, title: "\(position.name) \(title)", detail: cross.text)))
++                mine.append((max(-distance, 0), HomeItem(kind: .death, title: "\(position.name) \(title)", detail: cross.text)))
+             }
+             if let nearest = mine.min(by: { $0.distance < $1.distance }) { near.append(nearest) }
+         }
+         items += near.sorted { $0.distance < $1.distance }.map(\.item)
+-        items += spread.nearCross.map { HomeItem(kind: .cross, title: "\($0.name) 快低檔金叉", detail: $0.kdx?.text ?? "") }
++        let isTrading = trading.cfg.enabled != false && (trading.halt ?? "").isEmpty
++        items += spread.nearCross.map { item in
++            let action = isTrading && item.kdx?.auto == "auto" ? "會自動買" : "只提醒"
++            return HomeItem(kind: .cross, title: "\(item.name) 快低檔金叉（\(action)）", detail: item.kdx?.text ?? "")
++        }
+         return items
+     }
+ 
