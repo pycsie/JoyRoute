@@ -1,3 +1,18 @@
+diff --git a/SideStore/Features/FeatureTabs.swift b/SideStore/Features/FeatureTabs.swift
+index 27bb9e79..88ad83f9 100644
+--- a/SideStore/Features/FeatureTabs.swift
++++ b/SideStore/Features/FeatureTabs.swift
+@@ -22,6 +22,10 @@ final class FeatureListModel: ObservableObject {
+         self.reload()
+         // SideStore ends the app itself after some settings; that is not a crash either.
+         atexit { UserDefaults.standard.removeObject(forKey: FeatureGuard.onScreenKey) }
++        // A page can report itself on screen once more after the app has resigned active, and then nothing would take it back.
++        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
++            UserDefaults.standard.removeObject(forKey: FeatureGuard.onScreenKey)
++        }
+     }
+ 
+     func status(of feature: PersonalFeature) -> FeatureGuard.Status {
 diff --git a/SideStore/Features/HomeScreen.swift b/SideStore/Features/HomeScreen.swift
 index 4c7ae50b..e4bbfb76 100644
 --- a/SideStore/Features/HomeScreen.swift
