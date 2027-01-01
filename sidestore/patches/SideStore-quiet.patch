@@ -133,7 +133,7 @@ index 2adca87d..7e0b0fe3 100644
              manager.pausesLocationUpdatesAutomatically = false
          }
 diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
-index 225e5dbe..2dda0c5d 100644
+index 225e5dbe..fa46f994 100644
 --- a/SideStore/Features/Stocks/StockHomeData.swift
 +++ b/SideStore/Features/Stocks/StockHomeData.swift
 @@ -8,7 +8,7 @@ import Foundation
@@ -162,7 +162,7 @@ index 225e5dbe..2dda0c5d 100644
 +        let spent = summary.codes.reduce(0) { $0 + $1.base_spent }
 +        guard target > 0 else { return nil }
 +        func money(_ value: Double) -> String { Int(value.rounded()).formatted(.number.locale(Locale(identifier: "zh_TW"))) }
-+        let detail = "本月固定 " + (showsAmounts ? "\(money(spent))／\(money(target)) 元" : "已買 \(Int(spent / target * 100))%")
++        let detail = showsAmounts ? "本月固定 \(money(spent))／\(money(target)) 元" : "本月已買 \(Int(spent / target * 100))%"
 +        if summary.fills.contains(where: { $0.live == summary.isLive && $0.t.hasPrefix(today) }) {
 +            return HomeItem(kind: .invest, title: "今天定投有成交", detail: detail)
 +        }

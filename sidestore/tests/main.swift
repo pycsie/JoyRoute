@@ -415,7 +415,7 @@ func testHome() throws {
     func fill(_ time: String, isLive: Bool = true) -> [String: Any] { ["t": time, "code": "甲", "qty": 1, "price": 1, "cost": 1, "live": isLive, "why": ""] }
     func codes(_ spent: Int) -> [[String: Any]] { [["code": "甲", "name": "甲", "base_target": 6000, "base_spent": spent, "reserve": 0, "shares": 0, "invested": 0]] }
     try check("invest: what is left", invest() == .init(kind: .invest, title: "本月定投還沒買完", detail: "本月固定 3,000／12,000 元"))
-    try check("invest: no amounts while they are covered", invest(amounts: false)?.detail == "本月固定 已買 25%")
+    try check("invest: no amounts while they are covered", invest(amounts: false)?.detail == "本月已買 25%")
     try check("invest: bought today", invest(["fills": [fill("2027-01-04 09:31")]])?.title == "今天定投有成交"
         && invest(["fills": [fill("2026-12-31 09:31"), fill("2027-01-04 09:31", isLive: false)]])?.title == "本月定投還沒買完")
     try check("invest: nothing when it is done, off, or still last month", invest(["codes": codes(5500)]) == nil && invest(["enabled": false]) == nil
