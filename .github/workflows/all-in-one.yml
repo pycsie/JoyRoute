@@ -70,6 +70,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-kd-line.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-near-death.patch"
           git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-houses.patch"
+          git apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideStore-quiet.patch"
           /usr/libexec/PlistBuddy -c "Set :AllInOneBuild $AIO_BUILD" AltStore/Info.plist
           cmp JoyRouteCore/include/joyroute.h "$GITHUB_WORKSPACE/ours/core/include/joyroute.h"
           git -C Dependencies/SideSign apply --verbose "$GITHUB_WORKSPACE/ours/sidestore/patches/SideSign.patch"

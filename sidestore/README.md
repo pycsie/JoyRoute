@@ -1,6 +1,6 @@
 # SideStore 登入修正版（非官方）
 
-官方 SideStore 原始碼加上二十五處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
+官方 SideStore 原始碼加上二十六處修改，供自己側載使用。不是 SideStore 團隊發布的版本，問題請不要回報給他們。
 
 - 基底：[SideStore/SideStore](https://github.com/SideStore/SideStore) `452e5f97796e8feae1725e7b15f4b1b0923c8a08`
 - 子模組：SideSign `752d1ef602aa792a432ffa1e71646dc1ecf7363c`、minimuxer `f7799c48a95a09ec4c94a8df58b0a55e0d8bb2bb`
@@ -32,6 +32,7 @@
 23. `patches/SideStore-kd-line.patch`：KD 頁用一條線標出每檔持股在加碼價與賣出價之間的位置，已實現、加碼資金試算、健檢和快低檔金叉改成四個磚塊。個股頁加上同一條線，以及離月線、季線多遠。資產表格改成名稱獨占一行，放大字體時不再截斷。定位頁列出常用和最近的地點，可直接點選。
 24. `patches/SideStore-near-death.patch`：持股已經跌破死叉價時，首頁也會列出（原本只列快要跌破的）；KD 頁中沒有位置線的持股，接近加碼價或死叉價時同樣會變色。
 25. `patches/SideStore-houses.patch`：更多 → 找房。條件（台中市的區、總價、房數、車位）存在手機上，按查詢後在 App 內的瀏覽器打開樂屋、住商、591、永慶、信義各自的搜尋結果頁。App 不讀取、不儲存頁面內容，只記住使用者設成起始頁的網址。首頁標明金叉時會自動買或只提醒，死叉賣出有自己的圖示。
+26. `patches/SideStore-quiet.patch`：省電和首頁。沒在模擬時不再檢查定位狀態，在背景每 2 秒檢查一次；收盤後和休市日每 10 分鐘才讀一次主機，從背景回來會馬上讀；在背景時如果主機已用 Bark 發通知，就不再另外詢問。首頁的損益認得國定假日（`closedDays`，每年要加上新年度的休市日），並顯示定投進度。
 
 ## 發佈新版
 

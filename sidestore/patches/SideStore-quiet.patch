@@ -1,0 +1,325 @@
+diff --git a/SideStore/Features/HomeScreen.swift b/SideStore/Features/HomeScreen.swift
+index 4c7ae50b..e4bbfb76 100644
+--- a/SideStore/Features/HomeScreen.swift
++++ b/SideStore/Features/HomeScreen.swift
+@@ -17,6 +17,7 @@ struct HomeScreen: View {
+     @ObservedObject private var portfolio = Stocks.Host.shared.portfolio
+     @ObservedObject private var days = Stocks.Host.shared.days
+     @ObservedObject private var spread = Stocks.Host.shared.spread
++    @ObservedObject private var auto = Stocks.Host.shared.auto
+     @ObservedObject private var session = Stocks.Session.shared
+     @ObservedObject private var simulation = JoyRoute.Activity.shared
+     @ObservedObject private var updater = AppUpdater.shared
+@@ -55,13 +56,14 @@ struct HomeScreen: View {
+             self.expiration = await AutoRefreshManager.shared.earliestExpiration()
+         }
+         .task { await self.updater.checkQuietly() }
+-        .task { await Stocks.keepFresh({ await self.load() }) { self.portfolio.answer?.isTrading == true ? 15 : 60 } }
++        .task { await Stocks.keepFresh({ await self.load() }) { Stocks.refreshSeconds(self.portfolio, trading: 15) } }
+     }
+ 
+     private func load() async {
+         guard self.host.address != nil, self.features.status(of: .stocks) == .enabled else { return }
+         await self.portfolio.load()
+         await self.spread.load()
++        if self.auto.date.map({ abs($0.timeIntervalSinceNow) > 300 }) ?? true { await self.auto.load() }
+         // Once a day after the close.
+         if self.days.date.map({ abs($0.timeIntervalSinceNow) > 600 }) ?? true { await self.days.load() }
+     }
+@@ -121,7 +123,13 @@ struct HomeScreen: View {
+     @ViewBuilder private var todaySection: some View {
+         if let spread = self.spread.answer {
+             let items = Stocks.homeItems(spread)
++            let invest = Stocks.investItem(self.auto.answer?.summary, showsAmounts: !self.isCovered, at: Date())
+             Section("今天要看的") {
++                if let invest {
++                    self.row(invest.title, self.icon(invest.kind), invest.detail, color: self.color(invest.kind)) {
++                        FeatureRouter.shared.open(.more, path: [.stocks(.auto)])
++                    }
++                }
+                 if items.isEmpty { Text("沒有接近買賣價的股票").foregroundStyle(.secondary) }
+                 ForEach(items.prefix(4)) { item in
+                     self.row(item.title, self.icon(item.kind), item.detail, color: self.color(item.kind)) { FeatureRouter.shared.open(.kd) }
+@@ -141,16 +149,18 @@ struct HomeScreen: View {
+         case .sell:    return "arrow.up.right"
+         case .death:   return "chart.line.downtrend.xyaxis"
+         case .cross:   return "chart.line.uptrend.xyaxis"
++        case .invest:  return "calendar"
++        case .investStopped: return "exclamationmark.octagon.fill"
+         }
+     }
+ 
+     private func color(_ kind: Stocks.HomeItem.Kind) -> Color {
+         switch kind {
+-        case .problem: return .red
++        case .problem, .investStopped: return .red
+         case .order:   return .gray
+         case .buy:     return .orange
+         case .sell, .death: return .pink
+-        case .cross:   return .blue
++        case .cross, .invest: return .blue
+         }
+     }
+ 
+diff --git a/SideStore/Features/JoyRoute/AppModel.swift b/SideStore/Features/JoyRoute/AppModel.swift
+index 488a324f..862cf1d3 100644
+--- a/SideStore/Features/JoyRoute/AppModel.swift
++++ b/SideStore/Features/JoyRoute/AppModel.swift
+@@ -26,7 +26,10 @@ extension JoyRoute {
+         /// 每次從清單選了地點就加一，讓地圖移過去。
+         @Published private(set) var focusRequest = 0
+         @Published var status = JRStatus() {
+-            didSet { JoyRoute.isSimulating = isActive }
++            didSet {
++                JoyRoute.isSimulating = isActive
++                if status.state != 0, timer == nil { startPolling() }
++            }
+         }
+         @Published var busy: String?
+         @Published var alert: String?
+@@ -64,11 +67,12 @@ extension JoyRoute {
+                 alert = error.localizedDescription
+             }
+             JoyRoute.stopSimulating = { [weak self] in Task { await self?.stop() } }
+-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+-                Task { @MainActor in self?.poll() }
++            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
++                Task { @MainActor in if self?.timer != nil { self?.startPolling() } }
+             }
+             NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                 Task { @MainActor in
++                    if self?.timer != nil { self?.startPolling() }
+                     guard let self, self.owesOffer, self.busy == nil else { return }
+                     self.offerResume()
+                 }
+@@ -81,6 +85,16 @@ extension JoyRoute {
+         }
+         var routeRunning: Bool { isActive && status.mode == 2 }
+ 
++        /// 只在模擬時檢查；在背景沒有畫面要更新，可以慢一點。
++        private func startPolling() {
++            timer?.invalidate()
++            let interval = UIApplication.shared.applicationState == .background ? 2 : 0.5
++            timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
++                Task { @MainActor in self?.poll() }
++            }
++            timer?.tolerance = interval / 5
++        }
++
+         private func poll() {
+             guard busy == nil else { return }
+             status = Core.status()
+@@ -100,6 +114,10 @@ extension JoyRoute {
+             case nil:
+                 break
+             }
++            if status.state == 0 {
++                timer?.invalidate()
++                timer = nil
++            }
+         }
+ 
+         // MARK: 中斷與恢復
+diff --git a/SideStore/Features/JoyRoute/KeepAlive.swift b/SideStore/Features/JoyRoute/KeepAlive.swift
+index 2adca87d..7e0b0fe3 100644
+--- a/SideStore/Features/JoyRoute/KeepAlive.swift
++++ b/SideStore/Features/JoyRoute/KeepAlive.swift
+@@ -10,6 +10,7 @@ extension JoyRoute {
+         override init() {
+             super.init()
+             manager.delegate = self
++            // 不能再低：iOS 16.4 起，精準度比 100 公尺低的 App 可能在背景被暫停。
+             manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+             manager.pausesLocationUpdatesAutomatically = false
+         }
+diff --git a/SideStore/Features/Stocks/StockHomeData.swift b/SideStore/Features/Stocks/StockHomeData.swift
+index 225e5dbe..2dda0c5d 100644
+--- a/SideStore/Features/Stocks/StockHomeData.swift
++++ b/SideStore/Features/Stocks/StockHomeData.swift
+@@ -8,7 +8,7 @@ import Foundation
+ 
+ extension Stocks {
+     struct HomeItem: Identifiable, Equatable {
+-        enum Kind { case problem, order, buy, sell, death, cross }
++        enum Kind { case problem, order, buy, sell, death, cross, invest, investStopped }
+         let kind: Kind
+         let title: String
+         let detail: String
+@@ -56,6 +56,27 @@ extension Stocks {
+         return items
+     }
+ 
++    /// What fixed investing did today, or what is left of this month. Nil when there is nothing to tell.
++    static func investItem(_ summary: AutoInvest.Summary?, showsAmounts: Bool, at now: Date) -> HomeItem? {
++        guard let summary, summary.isEnabled else { return nil }
++        if let halted = summary.halted, !halted.isEmpty {
++            return HomeItem(kind: .investStopped, title: "定投下單出錯停止", detail: "\(halted)，請到永豐 App 確認委託")
++        }
++        let today = dayText(now)
++        // The host starts a month with its first price, so until then this is still the last one.
++        guard let month = summary.month, today.hasPrefix(month) else { return nil }
++        let target = summary.codes.reduce(0) { $0 + $1.base_target }
++        let spent = summary.codes.reduce(0) { $0 + $1.base_spent }
++        guard target > 0 else { return nil }
++        func money(_ value: Double) -> String { Int(value.rounded()).formatted(.number.locale(Locale(identifier: "zh_TW"))) }
++        let detail = "本月固定 " + (showsAmounts ? "\(money(spent))／\(money(target)) 元" : "已買 \(Int(spent / target * 100))%")
++        if summary.fills.contains(where: { $0.live == summary.isLive && $0.t.hasPrefix(today) }) {
++            return HomeItem(kind: .invest, title: "今天定投有成交", detail: detail)
++        }
++        // A rest smaller than a few shares stays until the end of the month.
++        return spent < target * 0.9 ? HomeItem(kind: .invest, title: "本月定投還沒買完", detail: detail) : nil
++    }
++
+     struct DayChange: Equatable {
+         let amount: Double
+         /// The close it is compared with, such as 12/29.
+@@ -68,15 +89,12 @@ extension Stocks {
+     /// Profit instead of value, because buying more is not a gain.
+     static func change(_ portfolio: Portfolio, _ days: [AssetDays.Day], at now: Date) -> DayChange? {
+         guard let profit = portfolio.profit else { return nil }
+-        var calendar = Calendar(identifier: .gregorian)
+-        calendar.timeZone = TimeZone(identifier: "Asia/Taipei")!
+-        func isWeekday(_ date: Date) -> Bool { (2...6).contains(calendar.component(.weekday, from: date)) }
+         // Before nine the prices are still from the day before.
+-        var day = calendar.date(byAdding: .hour, value: -9, to: now)!
+-        while !isWeekday(day) { day = calendar.date(byAdding: .day, value: -1, to: day)! }
+-        let start = calendar.startOfDay(for: day)
+-        guard let last = days.last(where: { $0.date < start && isWeekday($0.date) }) else { return nil }
+-        let parts = calendar.dateComponents([.month, .day], from: last.date)
++        var day = taipei.date(byAdding: .hour, value: -9, to: now)!
++        while !isTradingDay(day) { day = taipei.date(byAdding: .day, value: -1, to: day)! }
++        let start = taipei.startOfDay(for: day)
++        guard let last = days.last(where: { $0.date < start && isTradingDay($0.date) }) else { return nil }
++        let parts = taipei.dateComponents([.month, .day], from: last.date)
+         return DayChange(amount: profit - last.profit, since: "\(parts.month!)/\(parts.day!)",
+                          hasTraded: portfolio.summary.invested.map { abs($0 - last.cost) >= 1 } ?? false)
+     }
+diff --git a/SideStore/Features/Stocks/StockHost.swift b/SideStore/Features/Stocks/StockHost.swift
+index 28831da4..93d8abe2 100644
+--- a/SideStore/Features/Stocks/StockHost.swift
++++ b/SideStore/Features/Stocks/StockHost.swift
+@@ -186,6 +186,8 @@ extension Stocks {
+ 
+         private static let lastNoticeKey = "Features.stocks.lastNotice"
+         private var pollTask: Task<Void, Never>?
++        /// The host sends its notices through Bark as well.
++        private var hasPush = false
+ 
+         func setAddress(_ address: Address?) -> Bool {
+             let isSameHost = address != nil && address?.token == self.address?.token
+@@ -219,7 +221,8 @@ extension Stocks {
+             guard self.address != nil, FeatureGuard().status(of: PersonalFeature.stocks.id) == .enabled else { return }
+             self.pollTask = Task { [weak self] in
+                 while !Task.isCancelled {
+-                    await self?.checkNotices()
++                    // The location simulation keeps the app running; Bark shows the notices then.
++                    if UIApplication.shared.applicationState != .background || self?.hasPush != true { await self?.checkNotices() }
+                     try? await Task.sleep(nanoseconds: UInt64(Stocks.pollInterval(at: Date()) * 1_000_000_000))
+                 }
+             }
+@@ -235,6 +238,7 @@ extension Stocks {
+                 UserDefaults.standard.set(NSNumber(value: last), forKey: Self.lastNoticeKey)
+                 self.notices = answer.items.sorted { $0.id > $1.id }
+                 self.noticeError = nil
++                self.hasPush = answer.push == true
+                 // Bark has shown these already.
+                 guard answer.push != true else { return }
+                 for notice in announce.suffix(5) {
+diff --git a/SideStore/Features/Stocks/StockHostData.swift b/SideStore/Features/Stocks/StockHostData.swift
+index c2fdc047..58d3c647 100644
+--- a/SideStore/Features/Stocks/StockHostData.swift
++++ b/SideStore/Features/Stocks/StockHostData.swift
+@@ -279,10 +279,35 @@ enum Stocks {
+ 
+     /// Every minute on weekdays from 8 to 24 in Taipei, when the host sends; otherwise every 15 minutes.
+     static func pollInterval(at date: Date) -> TimeInterval {
++        isTradingDay(date) && taipei.component(.hour, from: date) >= 8 ? 60 : 900
++    }
++
++    static let taipei: Calendar = {
+         var calendar = Calendar(identifier: .gregorian)
+         calendar.timeZone = TimeZone(identifier: "Asia/Taipei")!
+-        let parts = calendar.dateComponents([.weekday, .hour], from: date)
+-        let isWeekday = (2...6).contains(parts.weekday!)
+-        return isWeekday && parts.hour! >= 8 ? 60 : 900
++        return calendar
++    }()
++
++    /// Weekdays without trading, from the exchange's calendar. Add the next year when it is announced, usually in autumn.
++    static let closedDays: Set<String> = [
++        "2026-12-25", "2027-01-01", "2027-02-02", "2027-02-03", "2027-02-04", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10",
++        "2027-03-01", "2027-04-05", "2027-04-06", "2027-04-30", "2027-06-09", "2027-09-15", "2027-09-28", "2027-10-11", "2027-10-25",
++        "2027-12-24", "2027-12-31",
++    ]
++
++    /// Such as 2027-01-04, in Taipei.
++    static func dayText(_ date: Date) -> String {
++        let parts = taipei.dateComponents([.year, .month, .day], from: date)
++        return String(format: "%04d-%02d-%02d", parts.year!, parts.month!, parts.day!)
++    }
++
++    static func isTradingDay(_ date: Date) -> Bool {
++        (2...6).contains(taipei.component(.weekday, from: date)) && !closedDays.contains(dayText(date))
++    }
++
++    /// Seconds between two loads of a page that is on screen. Hardly anything changes outside trading hours.
++    static func refreshInterval(isTrading: Bool, trading: Int, at date: Date) -> Int {
++        if isTrading { return trading }
++        return isTradingDay(date) && (8..<15).contains(taipei.component(.hour, from: date)) ? 60 : 600
+     }
+ }
+diff --git a/SideStore/Features/Stocks/StocksKDScreen.swift b/SideStore/Features/Stocks/StocksKDScreen.swift
+index c7d36d7f..76fab705 100644
+--- a/SideStore/Features/Stocks/StocksKDScreen.swift
++++ b/SideStore/Features/Stocks/StocksKDScreen.swift
+@@ -64,7 +64,7 @@ extension Stocks {
+                 await Stocks.keepFresh({
+                     await self.holdings.load()
+                     await self.spread.load()
+-                }) { self.holdings.answer?.isTrading == true ? 15 : 60 }
++                }) { Stocks.refreshSeconds(self.holdings, trading: 15) }
+             }
+         }
+ 
+diff --git a/SideStore/Features/Stocks/StocksScreen.swift b/SideStore/Features/Stocks/StocksScreen.swift
+index 1aa3f28e..002580cb 100644
+--- a/SideStore/Features/Stocks/StocksScreen.swift
++++ b/SideStore/Features/Stocks/StocksScreen.swift
+@@ -197,14 +197,25 @@ extension Stocks {
+     /// Loads again and again while a page is on screen.
+     @MainActor
+     static func keepFresh(_ load: @MainActor () async -> Void, every seconds: @MainActor () -> Int) async {
++        var next = Date.distantPast
+         while !Task.isCancelled {
+             // Not "== .active": the app is still inactive when Face ID has just unlocked the page.
+-            let isVisible = UIApplication.shared.applicationState != .background
+-            if isVisible { await load() }
+-            try? await Task.sleep(nanoseconds: UInt64(isVisible ? seconds() : 1) * 1_000_000_000)
++            if UIApplication.shared.applicationState == .background {
++                next = .distantPast     // Load at once when the app is opened again.
++            } else if Date() >= next {
++                await load()
++                next = Date().addingTimeInterval(TimeInterval(seconds()))
++            }
++            try? await Task.sleep(nanoseconds: 1_000_000_000)
+         }
+     }
+ 
++    @MainActor
++    static func refreshSeconds(_ holdings: Remote<Portfolio>, trading: Int) -> Int {
++        guard holdings.error == nil else { return 60 }
++        return Self.refreshInterval(isTrading: holdings.answer?.isTrading == true, trading: trading, at: Date())
++    }
++
+     /// The last error, above whatever was loaded before.
+     struct StatusRows<Answer: Decodable>: View {
+         @ObservedObject var remote: Remote<Answer>
+@@ -305,7 +316,7 @@ extension Stocks {
+             .modifier(ConfirmModifier(pending: self.$pending))
+             .task { await self.days.load() }
+             // Every 10 seconds while the market is open, like the host's page.
+-            .task { await Stocks.keepFresh({ await self.holdings.load() }) { self.holdings.answer?.isTrading == true ? 10 : 60 } }
++            .task { await Stocks.keepFresh({ await self.holdings.load() }) { Stocks.refreshSeconds(self.holdings, trading: 10) } }
+         }
+ 
+         private func sync() {

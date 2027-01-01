@@ -141,8 +141,13 @@ func testStocks() throws {
     check("an empty list keeps the place", S.newNotices([], after: 5).last == 5 && S.newNotices([], after: nil).last == 0)
 
     func interval(_ text: String) -> TimeInterval { S.pollInterval(at: ISO8601DateFormatter().date(from: text)!) }
-    check("weekday daytime in Taipei", interval("2026-12-25T00:00:00Z") == 60 && interval("2026-12-25T15:59:00Z") == 60)
-    check("night and weekend", interval("2026-12-24T23:59:00Z") == 900 && interval("2026-12-26T04:00:00Z") == 900)
+    check("weekday daytime in Taipei", interval("2026-12-28T00:00:00Z") == 60 && interval("2026-12-28T15:59:00Z") == 60)
+    check("night, weekend and holiday", interval("2026-12-27T23:59:00Z") == 900 && interval("2026-12-26T04:00:00Z") == 900 && interval("2027-01-01T04:00:00Z") == 900)
+    func refresh(_ text: String, _ isTrading: Bool = false) -> Int { S.refreshInterval(isTrading: isTrading, trading: 15, at: ISO8601DateFormatter().date(from: text + "+08:00")!) }
+    check("refresh: fast while trading", refresh("2027-01-04T10:00:00", true) == 15)
+    check("refresh: every minute around it", refresh("2027-01-04T08:00:00") == 60 && refresh("2027-01-04T14:59:00") == 60)
+    check("refresh: seldom at night, weekends and holidays", ["2027-01-04T07:59:00", "2027-01-04T15:00:00", "2027-01-02T10:00:00", "2027-01-01T10:00:00", "2027-02-02T10:00:00"].allSatisfy { refresh($0) == 600 })
+    check("trading days", !S.isTradingDay(ISO8601DateFormatter().date(from: "2027-02-10T10:00:00+08:00")!) && S.isTradingDay(ISO8601DateFormatter().date(from: "2027-02-11T00:30:00+08:00")!))
 }
 try testStocks()
 
@@ -387,15 +392,36 @@ func testHome() throws {
 
     let portfolio = try JSONDecoder().decode(S.Portfolio.self, from: Data(#"{"rows":[],"summary":{"value":2000,"invested":1000,"unreal_net":300,"n_no_px":0}}"#.utf8))
     let days = try JSONDecoder().decode(S.AssetDays.self, from: Data("""
-    {"rows":[{"d":"2026-12-24","value":1,"profit":100,"profit_div":1,"cost":1000},{"d":"2026-12-25","value":1,"profit":250,"profit_div":1,"cost":900},
-             {"d":"2026-12-26","value":1,"profit":250,"profit_div":1,"cost":900},{"d":"2026-12-28","value":1,"profit":280,"profit_div":1,"cost":1000}]}
+    {"rows":[{"d":"2026-12-23","value":1,"profit":100,"profit_div":1,"cost":1000},{"d":"2026-12-24","value":1,"profit":250,"profit_div":1,"cost":900},
+             {"d":"2026-12-25","value":1,"profit":250,"profit_div":1,"cost":900},{"d":"2026-12-26","value":1,"profit":250,"profit_div":1,"cost":900},{"d":"2026-12-28","value":1,"profit":280,"profit_div":1,"cost":1000}]}
     """.utf8)).rows
     func change(_ time: String) -> S.DayChange? { S.change(portfolio, days, at: ISO8601DateFormatter().date(from: time + "+08:00")!) }
     check("home: on Tuesday against Monday", change("2026-12-29T10:00:00") == .init(amount: 20, since: "12/28", hasTraded: false))
-    check("home: Monday after the close against Friday, not Saturday", change("2026-12-28T20:00:00") == .init(amount: 50, since: "12/25", hasTraded: true))
-    check("home: before nine it is still the day before", change("2026-12-29T08:30:00")?.since == "12/25" && change("2026-12-28T08:30:00")?.since == "12/24")
-    check("home: at the weekend, Friday against Thursday", change("2026-12-27T12:00:00")?.since == "12/24")
-    check("home: nothing to compare with", change("2026-12-24T12:00:00") == nil)
+    check("home: Monday after the close against Thursday, not the holiday or Saturday", change("2026-12-28T20:00:00") == .init(amount: 50, since: "12/24", hasTraded: true))
+    check("home: before nine it is still the day before", change("2026-12-29T08:30:00")?.since == "12/24" && change("2026-12-28T08:30:00")?.since == "12/23")
+    check("home: on a holiday and the weekend after it, still the last trading day", change("2026-12-25T12:00:00")?.since == "12/23" && change("2026-12-27T12:00:00")?.since == "12/23")
+    check("home: nothing to compare with", change("2026-12-23T12:00:00") == nil)
+
+    func invest(_ changes: [String: Any] = [:], amounts: Bool = true, at time: String = "2027-01-04T10:00:00") throws -> S.HomeItem? {
+        func fund(_ code: String, _ spent: Int) -> [String: Any] {
+            ["code": code, "name": code, "base_target": 6000, "base_spent": spent, "reserve": 0, "shares": 0, "invested": 0]
+        }
+        var brief: [String: Any] = ["month": "2027-01", "trading_day": 1, "enabled": true, "live": true, "month_spent": 0, "funds": ["settlements": []], "rebal": [String: Any](),
+                                    "codes": [fund("甲", 1500), fund("乙", 1500)], "fills": [[String: Any]]()]
+        brief.merge(changes) { $1 }
+        let answer = try JSONDecoder().decode(S.AutoInvest.self, from: JSONSerialization.data(withJSONObject: brief))
+        return S.investItem(answer.summary, showsAmounts: amounts, at: ISO8601DateFormatter().date(from: time + "+08:00")!)
+    }
+    func fill(_ time: String, isLive: Bool = true) -> [String: Any] { ["t": time, "code": "甲", "qty": 1, "price": 1, "cost": 1, "live": isLive, "why": ""] }
+    func codes(_ spent: Int) -> [[String: Any]] { [["code": "甲", "name": "甲", "base_target": 6000, "base_spent": spent, "reserve": 0, "shares": 0, "invested": 0]] }
+    try check("invest: what is left", invest() == .init(kind: .invest, title: "本月定投還沒買完", detail: "本月固定 3,000／12,000 元"))
+    try check("invest: no amounts while they are covered", invest(amounts: false)?.detail == "本月固定 已買 25%")
+    try check("invest: bought today", invest(["fills": [fill("2027-01-04 09:31")]])?.title == "今天定投有成交"
+        && invest(["fills": [fill("2026-12-31 09:31"), fill("2027-01-04 09:31", isLive: false)]])?.title == "本月定投還沒買完")
+    try check("invest: nothing when it is done, off, or still last month", invest(["codes": codes(5500)]) == nil && invest(["enabled": false]) == nil
+        && invest(["month": "2026-12"]) == nil && invest(["month": NSNull()]) == nil && S.investItem(nil, showsAmounts: true, at: Date()) == nil)
+    try check("invest: bought today, and that was the last of it", invest(["codes": codes(6000), "fills": [fill("2027-01-04 09:31")]])?.title == "今天定投有成交")
+    try check("invest: stopped", invest(["halted": "2027-01-04"])?.kind == .investStopped)
 }
 try testHome()
 

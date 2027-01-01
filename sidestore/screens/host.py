@@ -12,6 +12,7 @@ def holding(code, name, shares, avg, price, level):
 held = [holding(*row) for row in rows]
 cost = sum(row["cost"] for row in held)
 today = datetime.date.today()
+taipei = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime("%Y-%m-%d")
 days = [today - datetime.timedelta(days=n) for n in range(60, 0, -1)]
 days = [day for day in days if day.weekday() < 5]
 def cross(k, d, up, price, now): return dict(k0=k, d0=d, up=up, cross=price, p=now, auto="auto", next=False, above=True if up else False)
@@ -36,9 +37,9 @@ answers = {
         kd=[dict(code="0003", name="示範金控", n=4, need=8, win=4, open=1, mine=2000, diff=-900, real=12000, costs=2400, verdict="few")]),
     "/api/market": dict(regime=dict(state="bull", text="加權指數站上月線"), inflow=[dict(name="金融", n=5, flow=1.2, fgn_pct=1, inv_pct=.2, ret20=2, top=[dict(name="示範金控")])],
         outflow=[dict(name="航運", n=5, flow=-1.1, fgn_pct=-1, inv_pct=-.1, ret20=-3, top=[])], picks=[], last_day="2026-12-29"),
-    "/api/autobuy/brief": dict(month="2026-12", trading_day=20, enabled=True, live=True, halted=None, month_spent=30000, month_max=60000,
+    "/api/autobuy/brief": dict(month=taipei[:7], trading_day=20, enabled=True, live=True, halted=None, month_spent=30000, month_max=60000,
         funds=dict(at="12-30 09:01", available=500000, balance=520000, settlements=[dict(date="2026-12-31", amount=-12000)]), rebal=dict(growth_val_pct=61.2, growth_cost_pct=60, drift=1.2, why="在範圍內"),
-        codes=[fund("0001", "範例台灣50"), fund("0002", "示範高股息優質龍頭成長")], fills=[dict(t="2026-12-29 09:31", code="0001", qty=10, price=205.0, cost=2051, live=True, why="固定")]),
+        codes=[fund("0001", "範例台灣50"), fund("0002", "示範高股息優質龍頭成長")], fills=[dict(t=taipei + " 09:31", code="0001", qty=10, price=205.0, cost=2051, live=True, why="固定")]),
     "/api/alerts": dict(items=[dict(id="1", code="0003", name="示範金控", rule="低於 24", enabled=True)],
         notify=dict(cfg=dict(daily_cap=10, monthly_cap=180), kind_names={}, bark_on=True, bark_err="", today_sent=2, month_sent=40)),
     "/api/sys": dict(health=dict(ok=True, phase_txt="盤中", uptime_sec=90000), data=dict(items=[]), build=dict(newest="2026-12-29"), log=[]),

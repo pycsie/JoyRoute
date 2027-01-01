@@ -79,14 +79,21 @@ final class Checks: XCTestCase {
         XCTAssertEqual(self.app.tabBars.buttons.count, 5)
         self.expect("點一下顯示金額")
         XCTAssertFalse(self.text("1,234,560").exists, "the amount shows before it is unlocked")
+        self.expect("已買 70%")
         self.shoot("01-home-covered", after: 3)
         self.reveal()
+        self.expect("8,400／12,000 元")
         self.shoot("02-home")
         self.app.swipeUp()
         self.shoot("03-home-end")
         self.press(self.text("最新通知"), "最新通知")
         self.expect("到價提醒")
         self.shoot("04-home-to-notices")
+        self.tab("首頁")
+        self.app.swipeDown()
+        self.press(self.text("今天定投有成交"), "今天定投有成交")
+        self.expect("成長組占市值")
+        self.shoot("04-home-to-auto")
     }
 
     func test2Stocks() {
